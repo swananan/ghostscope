@@ -129,6 +129,7 @@ pub struct AppState {
     // Loading state
     pub loading_state: LoadingState,
     pub loading_ui: LoadingUI,
+    pub debuginfod_consent: Option<crate::events::DebuginfodConsent>,
 
     // Panel states
     pub source_panel: SourcePanelState,
@@ -175,6 +176,7 @@ impl AppState {
             should_quit: false,
             loading_state: LoadingState::Initializing, // Start with loading, wait for runtime response
             loading_ui: LoadingUI::new(),
+            debuginfod_consent: None,
             source_panel: SourcePanelState::new(),
             ebpf_panel: EbpfPanelState::new(),
             command_panel: CommandPanelState::new(),
@@ -202,6 +204,7 @@ impl AppState {
             should_quit: false,
             loading_state: LoadingState::Initializing, // Start with loading, wait for runtime response
             loading_ui: LoadingUI::new(),
+            debuginfod_consent: None,
             source_panel: SourcePanelState::new(),
             ebpf_panel: EbpfPanelState::new_with_max_messages(ui_config.ebpf_max_messages),
             command_panel: CommandPanelState::new_with_config(&ui_config.history),

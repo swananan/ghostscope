@@ -13,6 +13,23 @@ impl App {
     pub(super) fn draw_ui(f: &mut Frame, state: &mut AppState) {
         let size = f.area();
 
+        if let Some(prompt) = &state.debuginfod_consent {
+            use ratatui::widgets::{Paragraph, Wrap};
+            let text = format!(
+                "Allow debuginfod downloads for this session?\n\nGhostScope may request debug information and source files from:\n{}\n\n[y] Allow   [n / Enter / Esc] Continue without downloads\n[Ctrl+C] Quit",
+                prompt.urls.join("\n"),
+            );
+            f.render_widget(
+                Paragraph::new(text).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(" debuginfod permission ")
+                        .borders(Borders::ALL),
+                ),
+                size,
+            );
+            return;
+        }
+
         // Show loading screen if still loading
         if state.is_loading() {
             // Use enhanced DWARF loading UI if we're loading symbols

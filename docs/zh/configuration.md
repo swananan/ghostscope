@@ -576,7 +576,7 @@ max_size_mb = 1024
 # 模式参考 GDB：
 #   - "off"：完全不使用 debuginfod，也不读取 debuginfod 相关环境变量
 #   - "on"：嵌入式 DWARF 和本地独立调试文件都失败后，允许使用 debuginfod
-#   - "ask"：预留给未来 TUI 交互确认（当前不会使用）
+#   - "ask"：每次 TUI 会话确认是否允许下载（CLI 模式禁用下载）
 #
 # 默认："off"（除非显式开启，否则不会联网）
 enabled = "off"

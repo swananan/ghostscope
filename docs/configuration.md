@@ -602,7 +602,7 @@ max_size_mb = 1024
 # Modes follow GDB's model:
 #   - "off": never use debuginfod and do not read debuginfod environment variables
 #   - "on": allow debuginfod after embedded DWARF and local debug files fail
-#   - "ask": reserved for future TUI confirmation support (currently not used)
+#   - "ask": confirm downloads once per TUI session (disabled in CLI)
 #
 # Default: "off" (no network access unless explicitly enabled)
 enabled = "off"

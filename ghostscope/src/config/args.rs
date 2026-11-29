@@ -263,7 +263,7 @@ pub struct Args {
     #[arg(long, action = clap::ArgAction::SetTrue)]
     pub allow_loose_debug_match: bool,
 
-    /// debuginfod mode: off, on, or ask. ask is reserved for future TUI support.
+    /// debuginfod mode: off, on, or ask (confirm once per TUI session; off in CLI).
     #[arg(long, value_name = "MODE", value_enum)]
     pub debuginfod: Option<DebuginfodMode>,
 

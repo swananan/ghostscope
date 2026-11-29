@@ -1,4 +1,4 @@
-use crate::config::ResolvedConfig;
+use crate::config::{settings::DebuginfodMode, ResolvedConfig, ResolvedDebuginfodConfig};
 use crate::core::GhostSession;
 use anyhow::Result;
 use ghostscope_dwarf::{AnalysisCacheStatus, ModuleLoadingEvent};
@@ -91,6 +91,8 @@ pub async fn initialize_dwarf_processing_with_progress(
     config: &ResolvedConfig,
     status_sender: tokio::sync::mpsc::UnboundedSender<RuntimeStatus>,
 ) -> Result<GhostSession> {
+    let mut config = config.clone();
+    confirm_debuginfod(&mut config.user.dwarf_debuginfod, &status_sender).await?;
     // Send status update: starting DWARF loading
     let _ = status_sender.send(RuntimeStatus::DwarfLoadingStarted);
 
@@ -105,7 +107,7 @@ pub async fn initialize_dwarf_processing_with_progress(
 
     // Create debug session for DWARF processing with parallel loading and progress
     // Use config to ensure search_paths are available during DWARF loading
-    match GhostSession::new_with_config_and_progress(config, progress_callback).await {
+    match GhostSession::new_with_config_and_progress(&config, progress_callback).await {
         Ok(session) => {
             // Validate that we have process analysis information
             match session.get_module_stats() {
@@ -163,6 +165,67 @@ pub async fn initialize_dwarf_processing_with_progress(
             let error_msg = format!("Failed to create debug session: {e}");
             let _ = status_sender.send(RuntimeStatus::DwarfLoadingFailed(error_msg.clone()));
             Err(anyhow::anyhow!(error_msg))
+        }
+    }
+}
+
+/// Decide once per TUI session, before any client or DWARF loader can download.
+async fn confirm_debuginfod(
+    config: &mut ResolvedDebuginfodConfig,
+    sender: &tokio::sync::mpsc::UnboundedSender<RuntimeStatus>,
+) -> Result<()> {
+    if config.mode != DebuginfodMode::Ask || config.urls.is_empty() {
+        return Ok(());
+    }
+    let (decision, mut receiver) = tokio::sync::watch::channel(None);
+    sender.send(RuntimeStatus::DebuginfodConsentRequested(
+        ghostscope_ui::events::DebuginfodConsent {
+            urls: config.urls.clone(),
+            decision,
+        },
+    ))?;
+    let allowed = receiver
+        .wait_for(|decision| decision.is_some())
+        .await
+        .map_err(|_| anyhow::anyhow!("TUI closed before debuginfod confirmation"))?
+        .unwrap_or(false);
+    config.mode = if allowed {
+        DebuginfodMode::On
+    } else {
+        DebuginfodMode::Off
+    };
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn debuginfod_waits_for_consent_and_handles_denial_and_closed_ui() {
+        for decision in [Some(true), Some(false), None] {
+            let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+            let task = tokio::spawn(async move {
+                let mut config = ResolvedDebuginfodConfig {
+                    mode: DebuginfodMode::Ask,
+                    urls: vec!["https://example.test".into()],
+                    ..Default::default()
+                };
+                let result = confirm_debuginfod(&mut config, &sender).await;
+                (result, config.is_effectively_enabled())
+            });
+            let RuntimeStatus::DebuginfodConsentRequested(prompt) = receiver.recv().await.unwrap()
+            else {
+                panic!("missing consent prompt");
+            };
+            assert!(!task.is_finished());
+            if let Some(value) = decision {
+                prompt.decision.send(Some(value)).unwrap();
+            }
+            drop(prompt);
+            let (result, enabled) = task.await.unwrap();
+            assert_eq!(result.is_ok(), decision.is_some());
+            assert_eq!(enabled, decision == Some(true));
         }
     }
 }

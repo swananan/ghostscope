@@ -273,6 +273,9 @@ impl App {
         }
 
         match status {
+            RuntimeStatus::DebuginfodConsentRequested(prompt) => {
+                self.state.debuginfod_consent = Some(prompt);
+            }
             RuntimeStatus::SourceCodeLoaded(source_info) => {
                 // Load source code into source panel
                 let actions = crate::components::source_panel::SourceNavigation::load_source(

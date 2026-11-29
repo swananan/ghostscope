@@ -175,7 +175,14 @@ pub struct ScriptCompilationDetails {
 }
 
 #[derive(Debug, Clone)]
+pub struct DebuginfodConsent {
+    pub urls: Vec<String>,
+    pub decision: tokio::sync::watch::Sender<Option<bool>>,
+}
+
+#[derive(Debug, Clone)]
 pub enum RuntimeStatus {
+    DebuginfodConsentRequested(DebuginfodConsent),
     DwarfLoadingStarted,
     DwarfLoadingCompleted {
         symbols_count: usize,

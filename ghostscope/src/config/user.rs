@@ -438,10 +438,9 @@ impl ResolvedDebuginfodConfig {
         )
         .and_then(nonzero_u64);
 
-        if mode == DebuginfodMode::Ask {
+        if mode == DebuginfodMode::Ask && !args.tui_mode {
             warn!(
-                "debuginfod mode 'ask' is reserved for future TUI confirmation support; \
-                 debuginfod will not be used until ask-mode is implemented"
+                "debuginfod mode 'ask' prompts in TUI mode only; downloads are disabled in CLI mode"
             );
         } else if urls.is_empty() {
             info!(
