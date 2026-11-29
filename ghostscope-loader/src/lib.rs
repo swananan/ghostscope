@@ -415,6 +415,12 @@ fn uprobe_scope(pid: Option<i32>) -> std::result::Result<UProbeScope, ProgramErr
 /// - Attaching/detaching uprobes
 /// - Reading trace events
 /// - Managing BPF maps
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RuntimePidBinding {
+    pub special_namespace: (u64, u64),
+    pub offsets_namespace: (u64, u64),
+}
+
 pub struct GhostScopeLoader {
     /// Loaded eBPF program
     bpf: Ebpf,
@@ -479,6 +485,14 @@ impl GhostScopeLoader {
     pub fn new_with_shared_backtrace_maps(
         bytecode: &[u8],
         shared_backtrace_maps: bool,
+    ) -> Result<Self> {
+        Self::new_with_runtime_binding(bytecode, shared_backtrace_maps, None)
+    }
+
+    pub fn new_with_runtime_binding(
+        bytecode: &[u8],
+        shared_backtrace_maps: bool,
+        binding: Option<RuntimePidBinding>,
     ) -> Result<Self> {
         info!(
             "Loading eBPF program from bytecode ({} bytes)",
@@ -579,6 +593,13 @@ impl GhostScopeLoader {
         };
 
         let mut loader = EbpfLoader::new();
+        if let Some(binding) = binding.as_ref() {
+            // Some scripts do not access globals, so their offsets globals are absent.
+            loader.override_global("gs_special_ns_dev", &binding.special_namespace.0, false);
+            loader.override_global("gs_special_ns_ino", &binding.special_namespace.1, false);
+            loader.override_global("gs_offsets_ns_dev", &binding.offsets_namespace.0, false);
+            loader.override_global("gs_offsets_ns_ino", &binding.offsets_namespace.1, false);
+        }
         let use_verbose = cfg!(debug_assertions)
             || log_enabled!(LogLevel::Trace)
             || log_enabled!(LogLevel::Debug);

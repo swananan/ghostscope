@@ -66,10 +66,10 @@ sudo ghostscope run-bundle trace.gsb -t /deploy/app \
 
 当前范围：
 
-- 多个可执行文件或共享库模块，目标必须是宿主机进程。
+- 多个可执行文件或共享库模块，支持宿主机或容器进程。
 - 运行内核需要支持进程级 multi-uprobe，包括工作线程；准备机器不需要该能力。
-- 暂不支持 `bt` / `backtrace`、`$input_pid` 或容器 PID namespace。
-- `$pid` / `$tid` 在探针执行时读取，使用宿主机 PID 语义。
+- 暂不支持 `bt` / `backtrace` 或 `$input_pid`。
+- `$pid` / `$tid` 在探针执行时读取，使用与普通脚本模式相同的 PID namespace。加载 BPF 时绑定 namespace，可跨容器复用；`-p` 使用 tracer 的 `/proc` PID 视角，模块路径必须在 tracer 的挂载命名空间内可访问。运行内核还需支持 `bpf_get_ns_current_pid_tgid`。
 - 默认使用 RingBuf。可在准备时通过 `--config` 选择 PerfEventArray 或 sleepable
   uprobes；运行内核必须支持保存的配置，不会自动切换后端。
 
@@ -82,7 +82,7 @@ sudo ghostscope run-bundle trace.gsb -t /deploy/app \
 bundle 是有版本的 JSON 文件，上限为 64 MiB，包含脚本、编译配置、探针偏移、
 eBPF 对象及解码上下文。应像可执行文件一样，仅运行可信来源的 bundle。
 目标身份校验不等于来源认证。目标、脚本、编译配置、GhostScope 版本或 bundle
-格式变化后，应重新准备。多模块格式版本为 2，版本 1 的 bundle（含单模块）须重新准备。
+格式变化后，应重新准备。运行时绑定格式版本为 3，更早的 bundle 须重新准备。
 
 运行时使用 bundle 保存的 eBPF 配置，不读取当前用户的配置文件。
 可用 `--script-output pretty|plain|jsonl` 和 `--no-status` 控制输出。

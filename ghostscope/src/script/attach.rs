@@ -150,9 +150,25 @@ pub(super) async fn create_and_attach_loader(
         }
     }
 
-    let mut loader = GhostScopeLoader::new_with_shared_backtrace_maps(
+    let binding = compile_options.runtime_pid_binding.then(|| {
+        let special_namespace = match compile_options.pid_filter_spec {
+            Some(ghostscope_compiler::PidFilterSpec::NamespaceTgid { pid_ns, .. }) => Some(pid_ns),
+            _ => compile_options.special_pid_ns,
+        };
+        ghostscope_loader::RuntimePidBinding {
+            special_namespace: special_namespace
+                .and_then(|ns| ns.helper_dev_inode())
+                .unwrap_or_default(),
+            offsets_namespace: compile_options
+                .proc_offsets_pid_ns
+                .and_then(|ns| ns.helper_dev_inode())
+                .unwrap_or_default(),
+        }
+    });
+    let mut loader = GhostScopeLoader::new_with_runtime_binding(
         &config.ebpf_bytecode,
         share_backtrace_cfi_maps,
+        binding,
     )
     .context("Failed to create eBPF loader for uprobe config")?;
 

@@ -232,6 +232,8 @@ pub struct CompileOptions {
     /// Optional original `-p` input PID for `$input_pid`.
     /// This is only available in `-p` mode.
     pub input_pid: Option<u32>,
+    /// Leave PID namespace identities in load-time globals for prepared bundles.
+    pub runtime_pid_binding: bool,
     /// Runtime/backend capabilities used to validate DWARF variable read plans.
     pub runtime_capabilities: RuntimeCapabilities,
 }
@@ -260,6 +262,7 @@ impl Default for CompileOptions {
             special_pid_ns: None,
             proc_offsets_pid_ns: None,
             input_pid: None,
+            runtime_pid_binding: false,
             runtime_capabilities: RuntimeCapabilities::default(),
         }
     }

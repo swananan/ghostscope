@@ -317,10 +317,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             ));
         };
 
-        let ns_spec = self
-            .compile_options
-            .proc_offsets_pid_ns
-            .and_then(|pid_ns| pid_ns.helper_dev_inode());
+        let ns_spec = self.pid_namespace_values(true)?;
 
         let runtime_pid = if let Some((pid_ns_dev, pid_ns_inode)) = ns_spec {
             self.builder
@@ -335,8 +332,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 )
                 .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
             let helper_args = [
-                i64_type.const_int(pid_ns_dev, false).into(),
-                i64_type.const_int(pid_ns_inode, false).into(),
+                pid_ns_dev.into(),
+                pid_ns_inode.into(),
                 pidns_info_ptr,
                 i64_type.const_int(BPF_PIDNS_INFO_SIZE, false).into(),
             ];

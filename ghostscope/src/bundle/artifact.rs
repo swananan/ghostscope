@@ -10,7 +10,7 @@ use std::path::Path;
 use crate::config::settings::{EbpfConfig, ValueAdapterConfig};
 
 // Bump when the stored probe/context schema or compiled runtime ABI changes.
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_MODULES: usize = 64;
 

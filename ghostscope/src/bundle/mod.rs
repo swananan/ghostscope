@@ -26,7 +26,7 @@ fn compilation_profile(user: &UserConfig) -> KernelCapabilities {
         supports_uprobe_multi: true,
         supports_ringbuf: !user.ebpf_config.force_perf_event_array,
         supports_perf_event_array: true,
-        supports_ns_current_pid_tgid_helper: false,
+        supports_ns_current_pid_tgid_helper: true,
         supports_sleepable_uprobe: user.ebpf_config.sleepable_uprobe,
         supports_sleepable_tail_calls: false,
     }
@@ -118,6 +118,7 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
         .load_additional_binary_modules(&additional_paths)
         .await?;
     let mut options = config.get_compile_options(false, false, false, Some(target.clone()));
+    options.runtime_pid_binding = true;
     if !additional_paths.is_empty() {
         options.target_binary_path = None;
     }
@@ -189,6 +190,10 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     };
     ensure!(caps.supports_uprobe_multi, "run-bundle requires process-scoped multi-uprobe support; no recompilation fallback is performed");
     ensure!(
+        caps.supports_ns_current_pid_tgid_helper,
+        "run-bundle requires bpf_get_ns_current_pid_tgid for runtime PID namespace binding"
+    );
+    ensure!(
         if user.ebpf_config.force_perf_event_array {
             caps.supports_perf_event_array
         } else {
@@ -197,23 +202,12 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         "kernel does not support the bundle event transport; prepare a compatible bundle"
     );
     let config = ResolvedConfig::resolve(user, &caps)?;
-    let in_initial_pid_namespace = match config.runtime.pid_views.as_ref() {
-        Some(views) => views.is_initial_pid_namespace(),
-        None => {
-            ghostscope_process::resolve_input_pid(std::process::id())?.is_initial_pid_namespace()
-        }
-    };
-    ensure!(!config.runtime.runtime_env.is_container_likely()
-        && in_initial_pid_namespace,
-        "run-bundle currently supports host processes only; container PID namespaces require runtime binding support");
     let _cleanup = crate::util::PinnedMapsCleanupGuard::new();
     // No load_binary* call: the process manager only reads ELF mappings/offsets.
     let additional_paths: Vec<PathBuf> = paths[1..].iter().map(PathBuf::from).collect();
     let mut session = GhostSession::new_with_config_and_modules(&config, &additional_paths);
     let mut options = config.get_compile_options(false, false, false, Some(target.clone()));
-    options.pid_filter_spec = None;
-    options.special_pid_ns = None;
-    options.proc_offsets_pid_ns = None;
+    options.runtime_pid_binding = true;
     options.input_pid = None;
     let script = bundle.script.clone();
     let compilation = bundle.into_compilation(&paths, args.pid);

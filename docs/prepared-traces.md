@@ -30,7 +30,7 @@ privileges nor the original target/debug files, and reports version and
 architecture compatibility without loading BPF. It validates the bundle's
 structure; it does not verify current module files or kernel capabilities.
 
-- `run-bundle trace.gsb -p PID` traces one existing host process, using the
+- `run-bundle trace.gsb -p PID` traces one existing process, using the
   prepared module paths unless overrides supply identical files elsewhere.
 - `run-bundle trace.gsb -t /path/to/app` attaches to all prepared modules without
   a PID filter. It traces existing and future processes using any of those files,
@@ -87,14 +87,17 @@ identity checks, including modules not mapped yet.
 
 ## Current scope
 
-- CLI scripts targeting executable and shared-library modules in host processes.
+- CLI scripts targeting executable and shared-library modules in host or container processes.
 - Process-scoped multi-uprobe support is required on the runtime kernel, including
   correct coverage of worker threads. Preparation does not require this support
-  on its own kernel.
+  on its own kernel. Runtime also requires `bpf_get_ns_current_pid_tgid`.
 - `bt` / `backtrace`, including nested uses, are rejected during preparation.
 - `$input_pid` is unavailable during preparation. `$pid` and `$tid` are read at
-  probe time and use host PID semantics. Container PID namespaces are not yet
-  supported by `run-bundle`.
+  probe time using the same resolved PID namespace as normal script mode. Namespace
+  identities are bound when loading BPF, so one bundle can be reused across containers.
+  Supply `-p` in the tracer's `/proc` PID view; target and module paths must be
+  accessible in the tracer's mount namespace. Normal target-mode namespace and
+  lifecycle limitations still apply.
 - RingBuf is the default event transport. To prepare for PerfEventArray, use
   `--config` with `[ebpf].force_perf_event_array = true`. Sleepable uprobes can
   also be selected in the preparation config and require compatible runtime
@@ -120,7 +123,7 @@ Bundles use a versioned JSON format and are limited to 64 MiB. Treat a bundle as
 executable code: run only artifacts from a trusted preparation workflow. The
 identity checks establish which target it was prepared for, not who produced it.
 Reprepare after changing the target, script, compilation configuration, or
-GhostScope version. The multi-module schema is version 2; version 1 bundles must
+GhostScope version. The runtime-binding schema is version 3; earlier bundles must
 be prepared again, including single-module bundles.
 
 The runtime uses the saved eBPF configuration rather than the current user's
