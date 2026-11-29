@@ -1062,7 +1062,7 @@ async fn test_prepared_bundle_runtime_pid_namespace_binding() -> Result<()> {
     for perf in [false, true] {
         let fixture = Fixture::new(perf)?;
         let bundle = fixture.directory.path().join("namespace.gsb");
-        successful(fixture.prepare(r#"trace bundle_probe { print "BOUND value={} global={} pid={} tid={} host={}", value, bundle_global, $pid, $tid, $host_pid; }"#, &bundle)?)?;
+        successful(fixture.prepare(r#"trace bundle_probe { print "BOUND value={} global={} pid={} tid={} host={}", value, bundle_global, $pid, $tid, $host_pid; bt full; }"#, &bundle)?)?;
         fs::remove_file(&fixture.debug)?;
         let runtime_dir = tempfile::Builder::new()
             .prefix(".ghostscope-bundle-")
@@ -1116,6 +1116,12 @@ async fn test_prepared_bundle_runtime_pid_namespace_binding() -> Result<()> {
             }
         }
         ensure!(tids.len() >= 2, "worker thread missing: {output}");
+        ensure!(
+            output.contains("#0 bundle_probe")
+                && output.contains("#1 worker")
+                && output.contains("target.c:"),
+            "saved backtrace lost runtime namespace/module binding: {output}\n{errors}"
+        );
         target.terminate().await?;
         other.terminate().await?;
     }
