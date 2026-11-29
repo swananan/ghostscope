@@ -1,5 +1,7 @@
 //! Offline compilation and a DWARF-free, LLVM-free attach path.
 mod artifact;
+mod inspect;
+pub(crate) use inspect::inspect;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;

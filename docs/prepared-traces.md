@@ -23,6 +23,13 @@ loading or recompilation.
 
 ## Target scope
 
+Use `ghostscope inspect-bundle trace.gsb` to inspect the saved script, modules,
+SHA-256 identities, probe addresses, file offsets, and runtime requirements.
+Add `--json` for machine-readable metadata. Inspection needs neither tracing
+privileges nor the original target/debug files, and reports version and
+architecture compatibility without loading BPF. It validates the bundle's
+structure; it does not verify current module files or kernel capabilities.
+
 - `run-bundle trace.gsb -p PID` traces one existing host process, using the
   prepared module paths unless overrides supply identical files elsewhere.
 - `run-bundle trace.gsb -t /path/to/app` attaches to all prepared modules without
