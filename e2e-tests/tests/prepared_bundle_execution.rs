@@ -1049,6 +1049,60 @@ fn test_prepared_bundle_target_mode_traces_late_start_and_restart() -> Result<()
 }
 
 #[test]
+fn test_inspect_bundle_without_target_files_or_privileges() -> Result<()> {
+    common::init();
+    let fixture = Fixture::new(false)?;
+    let bundle = fixture.directory.path().join("inspect.gsb");
+    successful(fixture.prepare(SCRIPT, &bundle)?)?;
+    fs::remove_file(&fixture.binary)?;
+    fs::remove_file(&fixture.debug)?;
+    let mut command = fixture.command();
+    command.arg("inspect-bundle").arg(&bundle).arg("--json");
+    // SAFETY: geteuid has no arguments or memory effects.
+    if unsafe { libc::geteuid() } == 0 {
+        command.gid(65534).uid(65534);
+    }
+    let output = command.output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(summary["script"] == SCRIPT);
+    ensure!(summary["module_identities_checked"] == false);
+    ensure!(summary["probes"]
+        .as_array()
+        .is_some_and(|probes| !probes.is_empty()));
+    ensure!(summary["modules"][0]["sha256"]
+        .as_str()
+        .is_some_and(|hash| hash.len() == 64));
+    ensure!(!String::from_utf8_lossy(&output.stdout).contains("ebpf_bytecode"));
+
+    // An inspection reports incompatibility without pretending the bundle can run.
+    let mut contents: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+    contents["ghostscope_version"] = serde_json::json!("0.0.0");
+    contents["architecture"] = serde_json::json!("another-architecture");
+    fs::write(&bundle, serde_json::to_vec(&contents)?)?;
+    let output = command.output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    ensure!(summary["version_matches"] == false);
+    ensure!(summary["architecture_matches"] == false);
+    contents["probes"][0]["module"] = serde_json::json!(999);
+    fs::write(&bundle, serde_json::to_vec(&contents)?)?;
+    ensure!(
+        !command.output()?.status.success(),
+        "malformed bundle accepted"
+    );
+    Ok(())
+}
+
+#[test]
 fn test_prepared_bundle_unprivileged_roundtrip_without_debug_info() -> Result<()> {
     common::init();
     if !host_topology()? {

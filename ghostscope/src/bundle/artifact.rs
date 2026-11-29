@@ -17,9 +17,9 @@ pub(super) const MAX_MODULES: usize = 64;
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Bundle {
-    format_version: u32,
-    ghostscope_version: String,
-    architecture: String,
+    pub format_version: u32,
+    pub ghostscope_version: String,
+    pub architecture: String,
     /// Module zero is the primary target and default module for bare addresses.
     pub modules: Vec<Module>,
     pub script: String,
@@ -63,13 +63,13 @@ impl Module {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Probe {
-    module: usize,
-    function_name: Option<String>,
-    function_address: u64,
-    uprobe_offset: u64,
-    ebpf_bytecode: Vec<u8>,
+    pub module: usize,
+    pub function_name: Option<String>,
+    pub function_address: u64,
+    pub uprobe_offset: u64,
+    pub ebpf_bytecode: Vec<u8>,
     ebpf_function_name: String,
-    assigned_trace_id: u32,
+    pub assigned_trace_id: u32,
     trace_context: ghostscope_protocol::TraceContext,
     resolved_address_index: Option<usize>,
 }
@@ -131,6 +131,13 @@ impl Bundle {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
+        let bundle = Self::read_for_inspection(path)?;
+        bundle.validate_compatibility()?;
+        Ok(bundle)
+    }
+
+    /// Inspection validates the artifact but needs neither matching runtime nor target files.
+    pub fn read_for_inspection(path: &Path) -> Result<Self> {
         let file = open_regular_file(path)
             .with_context(|| format!("cannot open bundle {}", path.display()))?;
         ensure!(
@@ -153,17 +160,16 @@ impl Bundle {
             "unsupported bundle format version; prepare it again"
         );
         let bundle: Self = serde_json::from_slice(&bytes).context("invalid trace bundle")?;
-        bundle.validate()?;
+        bundle.validate_structure()?;
         Ok(bundle)
     }
 
     fn validate(&self) -> Result<()> {
-        self.ebpf.validate("trace bundle")?;
-        self.value_adapter.validate("trace bundle")?;
-        ensure!(
-            self.format_version == FORMAT_VERSION,
-            "unsupported bundle format version; prepare it again"
-        );
+        self.validate_structure()?;
+        self.validate_compatibility()
+    }
+
+    fn validate_compatibility(&self) -> Result<()> {
         ensure!(
             self.ghostscope_version == env!("CARGO_PKG_VERSION"),
             "bundle GhostScope version mismatch; prepare it again"
@@ -171,6 +177,16 @@ impl Bundle {
         ensure!(
             self.architecture == std::env::consts::ARCH,
             "bundle architecture mismatch"
+        );
+        Ok(())
+    }
+
+    fn validate_structure(&self) -> Result<()> {
+        self.ebpf.validate("trace bundle")?;
+        self.value_adapter.validate("trace bundle")?;
+        ensure!(
+            self.format_version == FORMAT_VERSION,
+            "unsupported bundle format version; prepare it again"
         );
         ensure!(!self.probes.is_empty(), "bundle contains no probes");
         ensure!(

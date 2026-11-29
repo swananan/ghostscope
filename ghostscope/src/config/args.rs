@@ -40,6 +40,7 @@ pub enum ParsedCommand {
     Trace(Box<ParsedArgs>),
     Prepare(PrepareArgs),
     RunBundle(RunBundleArgs),
+    InspectBundle(InspectBundleArgs),
     Bpffs(BpffsCommand),
     ScriptHelp,
     ValueDiagnosticsHelp,
@@ -68,6 +69,15 @@ pub struct PrepareArgs {
     pub config: Option<PathBuf>,
     #[arg(long)]
     pub debug_file: Option<PathBuf>,
+}
+
+#[derive(ClapArgs, Debug, Clone)]
+pub struct InspectBundleArgs {
+    /// Prepared bundle to inspect without opening target modules or loading BPF
+    pub bundle: PathBuf,
+    /// Emit machine-readable metadata without bytecode or decoding tables
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(ClapArgs, Debug, Clone)]
@@ -154,6 +164,8 @@ enum TopLevelCommand {
     Prepare(PrepareArgs),
     /// Attach a prepared trace bundle without DWARF parsing or LLVM codegen
     RunBundle(RunBundleArgs),
+    /// Inspect a trace bundle without tracing privileges or target files
+    InspectBundle(InspectBundleArgs),
     /// Manage GhostScope bpffs pin directories
     Bpffs(BpffsArgs),
 }
@@ -480,7 +492,7 @@ impl Args {
     fn parse_args_from(args: Vec<String>) -> ParsedCommand {
         if matches!(
             args.get(1).map(String::as_str),
-            Some("prepare" | "run-bundle")
+            Some("prepare" | "run-bundle" | "inspect-bundle")
         ) {
             return Self::try_parse_dispatch(&args).unwrap_or_else(|e| e.exit());
         }
@@ -590,6 +602,11 @@ impl Args {
             return Ok(ParsedCommand::RunBundle(RunBundleArgs::from_arg_matches(
                 sub_matches,
             )?));
+        }
+        if let Some(("inspect-bundle", sub_matches)) = matches.subcommand() {
+            return Ok(ParsedCommand::InspectBundle(
+                InspectBundleArgs::from_arg_matches(sub_matches)?,
+            ));
         }
         if let Some(("bpffs", sub_matches)) = matches.subcommand() {
             let bpffs = BpffsArgs::from_arg_matches(sub_matches)?;

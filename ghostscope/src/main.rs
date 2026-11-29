@@ -22,6 +22,7 @@ async fn main() -> Result<()> {
         config::ParsedCommand::Trace(parsed_args) => *parsed_args,
         config::ParsedCommand::Prepare(args) => return bundle::prepare(args).await,
         config::ParsedCommand::RunBundle(args) => return bundle::run(args).await,
+        config::ParsedCommand::InspectBundle(args) => return bundle::inspect(args),
         config::ParsedCommand::Bpffs(config::BpffsCommand::Prune(prune_args)) => {
             return cli::run_bpffs_prune(&prune_args);
         }
