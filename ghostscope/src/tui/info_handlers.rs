@@ -3,6 +3,27 @@ use ghostscope_dwarf::{AddressQueryResult, FunctionQueryResult, ModuleDefaultPol
 use ghostscope_ui::{events::*, RuntimeChannels, RuntimeStatus};
 use tracing::info;
 
+/// Resolve the actual probe PC, including function and module-qualified targets.
+fn trace_source_location(
+    session: &GhostSession,
+    snapshot: &crate::trace::snapshot::TraceSnapshot,
+) -> Option<TraceSourceLocation> {
+    let location = session.process_analyzer.as_ref()?.lookup_source_location(
+        &ghostscope_dwarf::ModuleAddress::new(snapshot.binary_path.clone().into(), snapshot.pc),
+    )?;
+    if location.line_number == 0 {
+        return None;
+    }
+    let path = session
+        .source_path_resolver
+        .resolve(&location.file_path)
+        .unwrap_or_else(|| location.file_path.into());
+    Some(TraceSourceLocation {
+        file_path: path.to_string_lossy().into_owned(),
+        line_number: location.line_number as usize,
+    })
+}
+
 /// Handle InfoTrace command
 pub async fn handle_info_trace(
     session: &Option<GhostSession>,
@@ -14,6 +35,7 @@ pub async fn handle_info_trace(
             let _ = runtime_channels
                 .status_sender
                 .send(RuntimeStatus::TraceInfo {
+                    source_location: trace_source_location(session, &snapshot),
                     trace_id,
                     target: snapshot.target,
                     status: if snapshot.is_enabled {
@@ -53,28 +75,7 @@ pub async fn handle_info_trace_all(
 ) {
     if let Some(ref session) = session {
         let summary = session.trace_manager.get_summary();
-        let traces: Vec<TraceDetailInfo> = session
-            .trace_manager
-            .get_all_trace_ids()
-            .into_iter()
-            .filter_map(|id| {
-                session
-                    .trace_manager
-                    .get_trace_snapshot(id)
-                    .map(|snapshot| TraceDetailInfo {
-                        trace_id: id,
-                        target_display: snapshot.target_display,
-                        binary_path: snapshot.binary_path,
-                        pc: snapshot.pc,
-                        status: if snapshot.is_enabled {
-                            TraceStatus::Active
-                        } else {
-                            TraceStatus::Disabled
-                        },
-                        duration: "0s".to_string(),
-                    })
-            })
-            .collect();
+        let traces = trace_details(session);
 
         let _ = runtime_channels
             .status_sender
@@ -688,4 +689,40 @@ fn handle_function_target(
     let mut info = handle_function_query_result(process_analyzer, query_result, target_path)?;
     info.target = function_name.to_string();
     Ok(info)
+}
+
+fn trace_details(session: &GhostSession) -> Vec<TraceDetailInfo> {
+    session
+        .trace_manager
+        .get_all_trace_ids()
+        .into_iter()
+        .filter_map(|id| {
+            session
+                .trace_manager
+                .get_trace_snapshot(id)
+                .map(|snapshot| TraceDetailInfo {
+                    source_location: trace_source_location(session, &snapshot),
+                    trace_id: id,
+                    target_display: snapshot.target_display,
+                    binary_path: snapshot.binary_path,
+                    pc: snapshot.pc,
+                    status: if snapshot.is_enabled {
+                        TraceStatus::Active
+                    } else {
+                        TraceStatus::Disabled
+                    },
+                    duration: "0s".to_string(),
+                })
+        })
+        .collect()
+}
+
+pub(super) fn publish_trace_locations(session: &Option<GhostSession>, channels: &RuntimeChannels) {
+    if let Some(session) = session {
+        let _ = channels
+            .status_sender
+            .send(RuntimeStatus::TraceLocationsUpdated {
+                traces: trace_details(session),
+            });
+    }
 }

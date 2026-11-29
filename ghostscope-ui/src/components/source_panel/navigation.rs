@@ -371,6 +371,7 @@ impl SourceNavigation {
             Ok(content) => {
                 let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
                 state.file_path = Some(file_path.clone());
+                state.refresh_trace_markers();
                 state.content = if lines.is_empty() {
                     vec!["// Empty file".to_string()]
                 } else {
@@ -442,6 +443,7 @@ impl SourceNavigation {
     pub fn clear_source(state: &mut SourcePanelState) -> Vec<Action> {
         state.content = vec!["// No source code loaded".to_string()];
         state.file_path = None;
+        state.refresh_trace_markers();
         state.cursor_line = 0;
         state.cursor_col = 0;
         state.scroll_offset = 0;
@@ -556,6 +558,7 @@ impl SourceNavigation {
 
         state.content = content;
         state.file_path = Some(file_path.to_string());
+        state.refresh_trace_markers();
         state.cursor_line = 0;
         state.cursor_col = 0;
         state.scroll_offset = 0;

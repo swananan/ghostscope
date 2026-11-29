@@ -59,6 +59,7 @@ pub struct SourcePanelState {
     pub pending_trace_line: Option<usize>, // Line waiting for trace confirmation (1-based)
     // Map from trace_id to (file_path, line_number) for managing trace status
     pub trace_locations: HashMap<u32, (String, usize)>,
+    pub trace_enabled: HashMap<u32, bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +101,7 @@ impl SourcePanelState {
             disabled_lines: HashSet::new(),
             pending_trace_line: None,
             trace_locations: HashMap::new(),
+            trace_enabled: HashMap::new(),
         }
     }
 }

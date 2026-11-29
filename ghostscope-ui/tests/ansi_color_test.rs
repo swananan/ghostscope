@@ -284,6 +284,7 @@ fn display_limits_remain_successful_and_are_visible_in_trace_details() {
     .join("\n");
     assert!(batch.find("trace #3").unwrap() < batch.find("request.name").unwrap());
     let status = ghostscope_ui::events::RuntimeStatus::TraceInfo {
+        source_location: None,
         trace_id: 3,
         target: "handle_request".to_string(),
         status: ghostscope_ui::events::TraceStatus::Active,

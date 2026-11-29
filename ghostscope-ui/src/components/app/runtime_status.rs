@@ -149,6 +149,8 @@ impl App {
         use crate::components::loading::LoadingState;
         use crate::events::RuntimeStatus;
 
+        self.state.source_panel.apply_trace_status(&status);
+
         // Update loading state based on runtime status
         match &status {
             RuntimeStatus::DwarfLoadingStarted => {
@@ -632,49 +634,9 @@ impl App {
                 script_preview,
                 pc,
                 value_diagnostics,
+                source_location,
             } => {
                 self.clear_waiting_state();
-
-                // Extract source location from target (could be "file:line" or "function_name")
-                // TODO: For function traces, we need source_file and source_line fields in TraceInfo
-                // Currently only file:line format works for source panel updates
-                if let Some(colon_pos) = target.rfind(':') {
-                    let file_part = &target[..colon_pos];
-                    if let Ok(line_num) = target[colon_pos + 1..].parse::<usize>() {
-                        // Store the trace location
-                        self.state
-                            .source_panel
-                            .trace_locations
-                            .insert(trace_id, (file_part.to_string(), line_num));
-
-                        // Update line colors if this is the current file
-                        if self.state.source_panel.file_path.as_ref()
-                            == Some(&file_part.to_string())
-                        {
-                            // Clear pending status if it exists
-                            if self.state.source_panel.pending_trace_line == Some(line_num) {
-                                self.state.source_panel.pending_trace_line = None;
-                            }
-
-                            // Update line color based on trace status
-                            match status {
-                                crate::events::TraceStatus::Active => {
-                                    self.state.source_panel.disabled_lines.remove(&line_num);
-                                    self.state.source_panel.traced_lines.insert(line_num);
-                                }
-                                crate::events::TraceStatus::Disabled => {
-                                    self.state.source_panel.traced_lines.remove(&line_num);
-                                    self.state.source_panel.disabled_lines.insert(line_num);
-                                }
-                                _ => {
-                                    // For other statuses, don't color the line
-                                    self.state.source_panel.traced_lines.remove(&line_num);
-                                    self.state.source_panel.disabled_lines.remove(&line_num);
-                                }
-                            }
-                        }
-                    }
-                }
 
                 // Format trace info with enhanced display
                 let mut response = format!("🔍 Trace {trace_id} Info:\n");
@@ -716,6 +678,7 @@ impl App {
                         script_preview: None,
                         pc,
                         value_diagnostics: value_diagnostics.clone(),
+                        source_location: source_location.clone(),
                     };
                     if let Some(mut base) = temp.format_trace_info_styled() {
                         if let Some(ref preview) = script_preview {
@@ -742,43 +705,6 @@ impl App {
             }
             RuntimeStatus::TraceInfoAll { summary, traces } => {
                 self.clear_waiting_state();
-
-                // Update source panel line colors based on trace status
-                for trace in &traces {
-                    // Try to extract file and line from target_display (format: "file:line" or "function_name")
-                    // TODO: Need source_file and source_line fields for function traces
-                    if let Some(colon_pos) = trace.target_display.rfind(':') {
-                        let file_part = &trace.target_display[..colon_pos];
-                        if let Ok(line_num) = trace.target_display[colon_pos + 1..].parse::<usize>()
-                        {
-                            // Store the trace location
-                            self.state
-                                .source_panel
-                                .trace_locations
-                                .insert(trace.trace_id, (file_part.to_string(), line_num));
-
-                            // Update line colors if this is the current file
-                            if self.state.source_panel.file_path.as_ref()
-                                == Some(&file_part.to_string())
-                            {
-                                match trace.status {
-                                    crate::events::TraceStatus::Active => {
-                                        self.state.source_panel.disabled_lines.remove(&line_num);
-                                        self.state.source_panel.traced_lines.insert(line_num);
-                                    }
-                                    crate::events::TraceStatus::Disabled => {
-                                        self.state.source_panel.traced_lines.remove(&line_num);
-                                        self.state.source_panel.disabled_lines.insert(line_num);
-                                    }
-                                    crate::events::TraceStatus::Failed => {
-                                        self.state.source_panel.traced_lines.remove(&line_num);
-                                        self.state.source_panel.disabled_lines.remove(&line_num);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
 
                 let mut response = format!(
                     "🔍 All Traces ({} total, {} active):\n\n",
@@ -820,16 +746,6 @@ impl App {
             RuntimeStatus::TraceEnabled { trace_id } => {
                 self.clear_waiting_state();
 
-                // Update source panel line color
-                if let Some((file_path, line_num)) =
-                    self.state.source_panel.trace_locations.get(&trace_id)
-                {
-                    if self.state.source_panel.file_path.as_ref() == Some(file_path) {
-                        self.state.source_panel.disabled_lines.remove(line_num);
-                        self.state.source_panel.traced_lines.insert(*line_num);
-                    }
-                }
-
                 let text = format!("✅ Trace {trace_id} enabled");
                 let styled = vec![
                     crate::components::command_panel::style_builder::StyledLineBuilder::new()
@@ -849,16 +765,6 @@ impl App {
             RuntimeStatus::TraceDisabled { trace_id } => {
                 self.clear_waiting_state();
 
-                // Update source panel line color
-                if let Some((file_path, line_num)) =
-                    self.state.source_panel.trace_locations.get(&trace_id)
-                {
-                    if self.state.source_panel.file_path.as_ref() == Some(file_path) {
-                        self.state.source_panel.traced_lines.remove(line_num);
-                        self.state.source_panel.disabled_lines.insert(*line_num);
-                    }
-                }
-
                 let text = format!("✅ Trace {trace_id} disabled");
                 let styled = vec![
                     crate::components::command_panel::style_builder::StyledLineBuilder::new()
@@ -877,16 +783,6 @@ impl App {
             }
             RuntimeStatus::AllTracesEnabled { count, error } => {
                 self.clear_waiting_state();
-
-                if error.is_none() {
-                    // Move all known traces from disabled to enabled
-                    for (file_path, line_num) in self.state.source_panel.trace_locations.values() {
-                        if self.state.source_panel.file_path.as_ref() == Some(file_path) {
-                            self.state.source_panel.disabled_lines.remove(line_num);
-                            self.state.source_panel.traced_lines.insert(*line_num);
-                        }
-                    }
-                }
 
                 let (plain, rtype, style) = if let Some(ref err) = error {
                     (
@@ -915,16 +811,6 @@ impl App {
             }
             RuntimeStatus::AllTracesDisabled { count, error } => {
                 self.clear_waiting_state();
-
-                if error.is_none() {
-                    // Move all known traces from enabled to disabled
-                    for (file_path, line_num) in self.state.source_panel.trace_locations.values() {
-                        if self.state.source_panel.file_path.as_ref() == Some(file_path) {
-                            self.state.source_panel.traced_lines.remove(line_num);
-                            self.state.source_panel.disabled_lines.insert(*line_num);
-                        }
-                    }
-                }
 
                 let (plain, rtype, style) = if let Some(ref err) = error {
                     (
@@ -976,16 +862,6 @@ impl App {
             RuntimeStatus::TraceDeleted { trace_id } => {
                 self.clear_waiting_state();
 
-                // Remove from source panel line colors
-                if let Some((file_path, line_num)) =
-                    self.state.source_panel.trace_locations.remove(&trace_id)
-                {
-                    if self.state.source_panel.file_path.as_ref() == Some(&file_path) {
-                        self.state.source_panel.traced_lines.remove(&line_num);
-                        self.state.source_panel.disabled_lines.remove(&line_num);
-                    }
-                }
-
                 let text = format!("✅ Trace {trace_id} deleted");
                 let styled = vec![
                     crate::components::command_panel::style_builder::StyledLineBuilder::new()
@@ -1004,13 +880,6 @@ impl App {
             }
             RuntimeStatus::AllTracesDeleted { count, error } => {
                 self.clear_waiting_state();
-
-                if error.is_none() {
-                    // Clear all trace locations and colors
-                    self.state.source_panel.traced_lines.clear();
-                    self.state.source_panel.disabled_lines.clear();
-                    self.state.source_panel.trace_locations.clear();
-                }
 
                 let (plain, rtype, style) = if let Some(ref err) = error {
                     (
