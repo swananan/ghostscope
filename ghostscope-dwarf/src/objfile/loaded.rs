@@ -139,6 +139,53 @@ pub(crate) struct LoadedObjfile {
 }
 
 impl LoadedObjfile {
+    /// Materialize boundaries where a physical/inline function or source line can change.
+    pub(crate) fn prepared_display_boundaries(&self) -> Result<Vec<u64>> {
+        let mut units = self.dwarf.units();
+        let mut offsets = Vec::new();
+        while let Some(unit) = units.next()? {
+            if let Some(offset) = unit.debug_info_offset() {
+                offsets.push(offset);
+            }
+        }
+        self.ensure_debug_info_cus(offsets.iter().copied())?;
+        self.ensure_line_info_cus(offsets.iter().copied())?;
+        let mut boundaries = self
+            .line_mapping
+            .read()
+            .expect("line mapping lock poisoned")
+            .display_boundaries();
+        // The lightweight name index can omit unnamed lexical/inline DIEs.
+        // Their boundaries still decide which inline call-site is displayed.
+        for offset in offsets {
+            let unit = self.unit(offset)?;
+            let mut entries = unit.entries();
+            while let Some(entry) = entries.next_dfs()? {
+                if !matches!(
+                    entry.tag(),
+                    gimli::DW_TAG_subprogram
+                        | gimli::DW_TAG_inlined_subroutine
+                        | gimli::DW_TAG_lexical_block
+                ) {
+                    continue;
+                }
+                for (start, end) in
+                    crate::parser::RangeExtractor::extract_all_ranges(entry, &unit, &self.dwarf)?
+                {
+                    boundaries.extend([start, end.max(start.saturating_add(1))]);
+                }
+                if let Some(value) = entry.attr_value(gimli::DW_AT_entry_pc) {
+                    if let Some(pc) = self.dwarf.attr_address(&unit, value)? {
+                        boundaries.extend([pc, pc.saturating_add(1)]);
+                    }
+                }
+            }
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        Ok(boundaries)
+    }
+
     pub(crate) fn module_path(&self) -> &PathBuf {
         &self.module_mapping.path
     }

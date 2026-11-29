@@ -1236,21 +1236,169 @@ fn test_prepared_bundle_unprivileged_roundtrip_without_debug_info() -> Result<()
 }
 
 #[test]
-fn test_prepared_bundle_rejects_backtrace_mismatch_and_overwrite() -> Result<()> {
+fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    for perf in [false, true] {
+        let fixture = MultiModuleFixture::new(perf)?;
+        let dir = fixture.base.directory.path();
+        let source = dir.join("target.c");
+        // More than five frames forces the saved tail-call program to run. No
+        // frame pointers: successful unwinding depends on the saved CFI rows.
+        let mut wrappers = String::from("__attribute__((noinline)) void bundle_chain_0(void (*f)(int), int v) { f(v); asm volatile(\"\" ::: \"memory\"); }\n");
+        for index in 1..7 {
+            wrappers.push_str(&format!("__attribute__((noinline)) void bundle_chain_{index}(void (*f)(int), int v) {{ bundle_chain_{}(f, v); asm volatile(\"\" ::: \"memory\"); }}\n", index - 1));
+        }
+        let code = fs::read_to_string(&source)?
+            .replace("int main(", &format!("{wrappers}\nint main("))
+            .replace(
+                "probe_a(current + 1);",
+                "bundle_chain_6(probe_a, current + 1);",
+            )
+            .replace(
+                "probe_b(current + 2);",
+                "bundle_chain_6(probe_b, current + 2);",
+            );
+        fs::write(&source, code)?;
+        successful(
+            Command::new("cc")
+                .args([
+                    "-g",
+                    "-O1",
+                    "-fomit-frame-pointer",
+                    "-fno-optimize-sibling-calls",
+                    "-Wl,--build-id",
+                ])
+                .arg(&source)
+                .args(["-ldl", "-o"])
+                .arg(&fixture.base.binary)
+                .output()?,
+        )?;
+        split_debug(&fixture.base.binary)?;
+        let bundle = dir.join("backtrace.gsb");
+        successful(fixture.base.prepare_with_modules(
+            r#"trace shared_probe { if true { print "SAVED_BT"; bt full; print "RAW_BT"; bt raw; } }"#,
+            &bundle, &fixture.libraries)?)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+        for module in saved["modules"].as_array().context("module list")? {
+            ensure!(
+                !module["unwind_rows"]
+                    .as_array()
+                    .context("CFI rows")?
+                    .is_empty(),
+                "missing CFI"
+            );
+            ensure!(
+                !module["display_ranges"]
+                    .as_array()
+                    .context("display ranges")?
+                    .is_empty(),
+                "missing symbols"
+            );
+        }
+        ensure!(
+            saved["probes"][0]["backtrace"]["tail_call_program"].is_string(),
+            "missing tail-call program"
+        );
+        fixture.remove_debug_inputs()?;
+        fs::write(&fixture.gate, b"ready")?;
+        let target = fixture.start(42, false)?;
+        let stdout = dir.join("bt.stdout");
+        let stderr = dir.join("bt.stderr");
+        let mut tracer = ChildGuard(
+            fixture
+                .base
+                .command()
+                .arg("run-bundle")
+                .arg(&bundle)
+                .arg("-p")
+                .arg(target.0.id().to_string())
+                .args(["--no-status", "--script-output", "plain"])
+                .stdout(Stdio::from(File::create(&stdout)?))
+                .stderr(Stdio::from(File::create(&stderr)?))
+                .spawn()?,
+        );
+        let output = wait_for_bundle_output(&mut tracer, &stdout, &stderr, |output| {
+            output.contains("#8 main")
+                && output.contains("RAW_BT")
+                && output.contains("libbundle_a.so+")
+                && output.contains("libbundle_b.so+")
+        })?;
+        for name in [
+            "#0 shared_probe",
+            "#1 bundle_chain_0",
+            "#7 bundle_chain_6",
+            "#8 main",
+            "target.c:",
+            "libbundle_a.c:",
+            "libbundle_b.c:",
+        ] {
+            ensure!(
+                output.contains(name),
+                "missing saved frame {name}: {output}"
+            );
+        }
+        ensure!(
+            !output.contains("stopped: invalid frame") && !output.contains("stopped: read error"),
+            "saved CFI failed: {output}"
+        );
+        common::termination::send_sigterm(tracer.0.id(), "saved backtrace tracer")?;
+        ensure!(
+            tracer.0.wait()?.success(),
+            "saved backtrace tracer failed shutdown"
+        );
+
+        // Structural checks must reject invalid providers before any BPF work.
+        for (pointer, value, message) in [
+            (
+                "/probes/0/backtrace/modules/0",
+                serde_json::json!(999),
+                "invalid backtrace module index",
+            ),
+            (
+                "/modules/0/unwind_rows/0/pc_end",
+                serde_json::json!(0),
+                "invalid or unsorted",
+            ),
+            (
+                "/modules/0/display_ranges/0/end",
+                serde_json::json!(0),
+                "invalid or overlapping",
+            ),
+        ] {
+            let mut invalid = saved.clone();
+            *invalid
+                .pointer_mut(pointer)
+                .context("missing provider field")? = value;
+            let path = dir.join("invalid.gsb");
+            fs::write(&path, serde_json::to_vec(&invalid)?)?;
+            let output = fixture
+                .base
+                .command()
+                .arg("inspect-bundle")
+                .arg(&path)
+                .output()?;
+            ensure!(
+                !output.status.success()
+                    && String::from_utf8_lossy(&output.stderr).contains(message),
+                "invalid provider accepted: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_prepared_bundle_rejects_mismatch_and_overwrite() -> Result<()> {
     common::init();
     if !host_topology()? {
         return Ok(());
     }
     let fixture = Fixture::new(false)?;
     let bundle = fixture.directory.path().join("trace.gsb");
-    let rejected = fixture.prepare("trace bundle_probe { if true { bt; } }", &bundle)?;
-    ensure!(!rejected.status.success(), "backtrace was accepted");
-    ensure!(
-        String::from_utf8_lossy(&rejected.stderr).contains("does not support bt/backtrace"),
-        "unexpected failure: {}",
-        String::from_utf8_lossy(&rejected.stderr)
-    );
-    ensure!(!bundle.exists(), "failed preparation published a bundle");
     successful(fixture.prepare(SCRIPT, &bundle)?)?;
     let original = fs::read(&bundle)?;
     ensure!(

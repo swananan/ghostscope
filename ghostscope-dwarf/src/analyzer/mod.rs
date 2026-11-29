@@ -33,6 +33,10 @@ mod module_loading_tests;
 mod module_resolution;
 mod plan_global;
 mod plan_pc;
+mod prepared_display;
+pub use prepared_display::{
+    PreparedDisplayRange, PreparedFrameInfo, PreparedInlineFrame, PreparedSourceLocation,
+};
 mod source_resolution;
 #[cfg(test)]
 mod tests;

@@ -29,6 +29,7 @@ pub use analyzer::{
     AddressQueryResult, AnalysisCacheStatus, AnalyzerStats, DwarfAnalyzer, DwarfIndexStatus,
     ExecutableFileInfo, FunctionQueryResult, LoadedModuleRuntimeInfo, MainExecutableInfo,
     ModuleDefaultPolicy, ModuleLoadFailure, ModuleLoadingEvent, ModuleLoadingStats, ModuleStats,
+    PreparedDisplayRange, PreparedFrameInfo, PreparedInlineFrame, PreparedSourceLocation,
     SectionInfo, SharedLibraryInfo, SimpleFileInfo, SourceLineAddressSearch, SourceLineQuerySearch,
     TypeLookupAmbiguity,
 };

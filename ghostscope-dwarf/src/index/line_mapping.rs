@@ -95,6 +95,23 @@ pub struct LineMappingTable {
 }
 
 impl LineMappingTable {
+    pub(crate) fn display_boundaries(&self) -> Vec<u64> {
+        self.entries
+            .iter()
+            .chain(self.incremental_entries.values().flatten())
+            .flat_map(|entry| {
+                [
+                    entry.address,
+                    // Exact-address source selection scores all duplicate rows;
+                    // interior-PC lookup selects the last active row instead.
+                    entry.address.saturating_add(1),
+                    entry
+                        .end_address
+                        .unwrap_or_else(|| entry.address.saturating_add(1)),
+                ]
+            })
+            .collect()
+    }
     // from_entries removed; use from_entries_with_scoped_manager to ensure canonical paths
 
     /// Create from entries, resolving file paths via ScopedFileIndexManager.

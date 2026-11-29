@@ -68,7 +68,11 @@ sudo ghostscope run-bundle trace.gsb -t /deploy/app \
 
 - 多个可执行文件或共享库模块，支持宿主机或容器进程。
 - 运行内核需要支持进程级 multi-uprobe，包括工作线程；准备机器不需要该能力。
-- 暂不支持 `bt` / `backtrace` 或 `$input_pid`。
+- `bt` / `backtrace` 保存模块 CFI、深层回溯的尾调用程序，以及函数名、参数、源码位置、
+  inline 栈帧和 `full` 名称变体；`raw` 仍输出地址。用 `--module` 包含需要展开的模块。
+  未准备的模块没有 CFI 和符号，可能使回溯停止；运行时不会查找调试文件。
+  仍受紧凑 CFI 的支持范围限制；sleepable bundle 使用不依赖尾调用的五帧上限。
+- `$input_pid` 在准备时不可用。
 - `$pid` / `$tid` 在探针执行时读取，使用与普通脚本模式相同的 PID namespace。加载 BPF 时绑定 namespace，可跨容器复用；`-p` 使用 tracer 的 `/proc` PID 视角，模块路径必须在 tracer 的挂载命名空间内可访问。运行内核还需支持 `bpf_get_ns_current_pid_tgid`。
 - 默认使用 RingBuf。可在准备时通过 `--config` 选择 PerfEventArray 或 sleepable
   uprobes；运行内核必须支持保存的配置，不会自动切换后端。
@@ -80,9 +84,11 @@ sudo ghostscope run-bundle trace.gsb -t /deploy/app \
 没有 ELF build ID 的目标必须保留原来的文件身份，复制到其他 inode 后需要重新准备。
 
 bundle 是有版本的 JSON 文件，上限为 64 MiB，包含脚本、编译配置、探针偏移、
-eBPF 对象及解码上下文。应像可执行文件一样，仅运行可信来源的 bundle。
+eBPF 对象、解码上下文，以及回溯需要的 CFI 和源码展示表。每个模块最多准备
+131,072 个展示区间，CFI 行数受保存的 `backtrace_unwind_rows_max_entries` 限制；
+超过上限会使准备失败，不会静默丢弃数据。应像可执行文件一样，仅运行可信来源的 bundle。
 目标身份校验不等于来源认证。目标、脚本、编译配置、GhostScope 版本或 bundle
-格式变化后，应重新准备。运行时绑定格式版本为 3，更早的 bundle 须重新准备。
+格式变化后，应重新准备。运行时绑定与回溯元数据格式版本为 4，更早的 bundle 须重新准备。
 
 运行时使用 bundle 保存的 eBPF 配置，不读取当前用户的配置文件。
 可用 `--script-output pretty|plain|jsonl` 和 `--no-status` 控制输出。
