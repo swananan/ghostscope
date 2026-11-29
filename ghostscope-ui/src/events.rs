@@ -13,7 +13,7 @@ pub use debug_info::{
 pub use runtime::{
     AnalysisCacheStatus, ExecutionStatus, LoadStatus, ModuleLoadingStats, RuntimeCommand,
     RuntimeStatus, ScriptCompilationDetails, ScriptExecutionResult, TraceDefinition,
-    TraceDetailInfo, TraceLoadDetail, TraceStatus, TraceSummaryInfo,
+    TraceDetailInfo, TraceLoadDetail, TraceSourceLocation, TraceStatus, TraceSummaryInfo,
 };
 pub use source_path::{PathSubstitution, SourcePathInfo};
 pub use trace_display::{

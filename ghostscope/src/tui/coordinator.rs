@@ -717,6 +717,7 @@ async fn handle_execute_script(
     let _ = runtime_channels
         .status_sender
         .send(RuntimeStatus::ScriptCompilationCompleted { details });
+    info_handlers::publish_trace_locations(session, runtime_channels);
 }
 
 fn recalculate_script_compilation_counts(
@@ -909,6 +910,7 @@ async fn handle_load_traces(
         let _ = runtime_channels
             .status_sender
             .send(RuntimeStatus::ScriptCompilationCompleted { details });
+        info_handlers::publish_trace_locations(session, runtime_channels);
     }
 
     // Don't send TracesLoaded here - let the UI track individual completions

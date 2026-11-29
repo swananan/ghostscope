@@ -264,10 +264,15 @@ pub enum RuntimeStatus {
         script_preview: Option<String>,
         pc: u64,
         value_diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
+        source_location: Option<TraceSourceLocation>,
     },
     /// All trace info with structured data for UI rendering
     TraceInfoAll {
         summary: TraceSummaryInfo,
+        traces: Vec<TraceDetailInfo>,
+    },
+    /// Source marker refresh without adding command output.
+    TraceLocationsUpdated {
         traces: Vec<TraceDetailInfo>,
     },
     /// Failed to get info for a specific trace
@@ -420,6 +425,12 @@ pub struct TraceSummaryInfo {
     pub disabled: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraceSourceLocation {
+    pub file_path: String,
+    pub line_number: usize,
+}
+
 /// Detailed information for a specific trace
 #[derive(Debug, Clone)]
 pub struct TraceDetailInfo {
@@ -428,6 +439,7 @@ pub struct TraceDetailInfo {
     pub binary_path: String,
     pub pc: u64,
     pub status: TraceStatus,
+    pub source_location: Option<TraceSourceLocation>,
     pub duration: String, // "5m32s", "1h5m", etc.
 }
 
@@ -461,6 +473,7 @@ impl RuntimeStatus {
                 script_preview,
                 pc,
                 value_diagnostics,
+                source_location,
             } => {
                 // Header line
                 let mut result =
@@ -476,6 +489,12 @@ impl RuntimeStatus {
                 fields.push(("🎯 Target", target.clone()));
                 fields.push(("📦 Binary", binary.clone()));
                 fields.push(("📍 Address", format!("{binary_name}+0x{pc:x}")));
+                if let Some(location) = source_location {
+                    fields.push((
+                        "Source",
+                        format!("{}:{}", location.file_path, location.line_number),
+                    ));
+                }
                 match (pid, host_pid) {
                     (Some(proc_pid), Some(host_pid_val)) if proc_pid != host_pid_val => {
                         fields.push(("🏷️ PID(proc)", proc_pid.to_string()));
@@ -531,6 +550,7 @@ impl RuntimeStatus {
                 script_preview: _,
                 pc,
                 value_diagnostics,
+                source_location,
             } => {
                 let mut lines = Vec::new();
 
@@ -576,6 +596,16 @@ impl RuntimeStatus {
                         .value(format!("{binary_name}+0x{pc:x}"))
                         .build(),
                 );
+
+                if let Some(location) = source_location {
+                    lines.push(
+                        StyledLineBuilder::new()
+                            .text("  ")
+                            .key("Source: ")
+                            .value(format!("{}:{}", location.file_path, location.line_number))
+                            .build(),
+                    );
+                }
 
                 match (pid, host_pid) {
                     (Some(proc_pid), Some(host_pid_val)) if proc_pid != host_pid_val => {

@@ -5,3 +5,5 @@ pub mod ui_state;
 pub use app_state::AppState;
 pub use panel_state::{CommandPanelState, EbpfPanelState, SourcePanelState};
 pub use ui_state::{FocusState, LayoutState, UIState};
+
+mod trace_markers;
