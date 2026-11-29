@@ -509,7 +509,7 @@ impl CommandParser {
             "  info share all       - Show ALL loaded shared libraries (i sh all)",
             "  info function <name> [verbose|v] - Show debug info for function (i f <name> [v])",
             "  info line <file:line> [verbose|v] - Show debug info for line (i l <file:line> [v])",
-            "  info address <addr> [verbose|v]   - Show debug info for address (i a <addr> [v]) [TODO]",
+            "  info address <addr> [verbose|v]   - Show debug info for address (i a <addr> [v])",
         ]
         .join("\n")
     }
@@ -1554,7 +1554,7 @@ impl CommandParser {
             "  info share all        - Show ALL loaded shared libraries (i sh all)",
             "  info function <name>  - Show debug info for function (i f <name>)",
             "  info line <file:line> - Show debug info for source line (i l <file:line>)",
-            "  info address <addr>   - Show debug info for address (i a <addr>) [TODO]",
+            "  info address <addr>   - Show debug info for address (i a <addr>)",
             "",
             "💡 Shortcuts:",
             "  i f / i file          - Same as 'info file'",
@@ -1564,7 +1564,7 @@ impl CommandParser {
             "  i t [id]              - Same as 'info trace [id]'",
             "  i f <name>            - Same as 'info function <name>'",
             "  i l <file:line>       - Same as 'info line <file:line>'",
-            "  i a <addr>            - Same as 'info address <addr>' [TODO]",
+            "  i a <addr>            - Same as 'info address <addr>'",
             "",
             "Examples:",
             "  info file             - Show executable file information",

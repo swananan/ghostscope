@@ -68,7 +68,7 @@ pub enum RuntimeCommand {
     InfoAddress {
         target: String,
         verbose: bool,
-    }, // Get debug info for a memory address (TODO: not implemented yet)
+    }, // Get debug info for a module-relative address
     InfoTrace {
         trace_id: Option<u32>,
     }, // Get info for one/all traces (individual messages)
