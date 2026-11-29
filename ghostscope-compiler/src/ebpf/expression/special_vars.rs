@@ -51,15 +51,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let i64_type = self.context.i64_type();
         let (host_pid_i32, host_tid_i32) = self.get_host_pid_tid_values()?;
 
-        let ns_spec = if let Some(crate::PidFilterSpec::NamespaceTgid { pid_ns, .. }) =
-            self.compile_options.pid_filter_spec
-        {
-            pid_ns.helper_dev_inode()
-        } else {
-            self.compile_options
-                .special_pid_ns
-                .and_then(|pid_ns| pid_ns.helper_dev_inode())
-        };
+        let ns_spec = self.pid_namespace_values(false)?;
         let Some((pid_ns_dev, pid_ns_inode)) = ns_spec else {
             let host_pid = self
                 .builder
@@ -88,8 +80,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
 
         let helper_args = [
-            i64_type.const_int(pid_ns_dev, false).into(),
-            i64_type.const_int(pid_ns_inode, false).into(),
+            pid_ns_dev.into(),
+            pid_ns_inode.into(),
             pidns_info_ptr,
             i64_type.const_int(BPF_PIDNS_INFO_SIZE, false).into(),
         ];

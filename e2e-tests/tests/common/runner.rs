@@ -47,6 +47,7 @@ const CHILD_CONTAINER_POST_READY_CALLBACK_SLACK_SECS: u64 = 45;
 const CONTAINER_TOPOLOGY_SETUP_SLACK_SECS: u64 = 30;
 
 pub struct GhostscopeRunner {
+    prepared_bundle: Option<PathBuf>,
     script_content: String,
     pid: Option<u32>,
     attach_target: Option<TargetHandle>,
@@ -67,6 +68,7 @@ pub struct GhostscopeRunner {
 impl Default for GhostscopeRunner {
     fn default() -> Self {
         Self {
+            prepared_bundle: None,
             script_content: String::new(),
             pid: None,
             attach_target: None,
@@ -87,6 +89,10 @@ impl Default for GhostscopeRunner {
 }
 
 impl GhostscopeRunner {
+    pub fn with_bundle(mut self, path: impl AsRef<Path>) -> Self {
+        self.prepared_bundle = Some(path.as_ref().to_owned());
+        self
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -269,6 +275,10 @@ impl GhostscopeRunner {
             };
 
         let mut args: Vec<OsString> = Vec::new();
+        if let Some(bundle) = &self.prepared_bundle {
+            args.push(OsString::from("run-bundle"));
+            args.push(sandbox.path_in_sandbox(bundle)?.into_os_string());
+        }
         if let Some(ref target) = self.target {
             args.push(OsString::from("-t"));
             args.push(sandbox.path_in_sandbox(target)?.into_os_string());
@@ -282,36 +292,40 @@ impl GhostscopeRunner {
             args.push(OsString::from(pid.to_string()));
         }
 
-        args.push(OsString::from("--script-file"));
-        args.push(script_path.into_os_string());
-        if let Some(config_file) = config_file.as_ref() {
-            args.push(OsString::from("--config"));
-            args.push(
-                sandbox
-                    .path_in_sandbox(config_file.path())?
-                    .into_os_string(),
-            );
-        }
+        if self.prepared_bundle.is_none() {
+            args.push(OsString::from("--script-file"));
+            args.push(script_path.into_os_string());
+            if let Some(config_file) = config_file.as_ref() {
+                args.push(OsString::from("--config"));
+                args.push(
+                    sandbox
+                        .path_in_sandbox(config_file.path())?
+                        .into_os_string(),
+                );
+            }
 
-        if let Some(level) = &logging.level {
-            args.push(OsString::from("--log-level"));
-            args.push(OsString::from(level.clone()));
-        }
-        if self.force_perf_event_array {
-            args.push(OsString::from("--force-perf-event-array"));
+            if let Some(level) = &logging.level {
+                args.push(OsString::from("--log-level"));
+                args.push(OsString::from(level.clone()));
+            }
+            if self.force_perf_event_array {
+                args.push(OsString::from("--force-perf-event-array"));
+            }
         }
         if let Some(marker) = ready_marker.as_ref() {
             args.push(OsString::from("--emit-ready-marker"));
             args.push(OsString::from(marker));
         }
-        if self.enable_sysmon_for_target {
-            args.push(OsString::from("--enable-sysmon-for-target"));
-        }
-        if logging.enable_logging {
-            args.push(OsString::from("--log"));
-        }
-        if logging.enable_console_logging {
-            args.push(OsString::from("--log-console"));
+        if self.prepared_bundle.is_none() {
+            if self.enable_sysmon_for_target {
+                args.push(OsString::from("--enable-sysmon-for-target"));
+            }
+            if logging.enable_logging {
+                args.push(OsString::from("--log"));
+            }
+            if logging.enable_console_logging {
+                args.push(OsString::from("--log-console"));
+            }
         }
         args.extend(self.extra_args);
 

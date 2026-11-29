@@ -40,6 +40,7 @@ impl<'a> From<&'a Bundle> for Summary<'a> {
         let mut requirements = vec![
             "BPF tracing privileges",
             "process-scoped multi-uprobes",
+            "bpf_get_ns_current_pid_tgid for runtime PID namespace binding",
             "identical module files",
             if bundle.ebpf.force_perf_event_array {
                 "PerfEventArray"

@@ -278,6 +278,7 @@ impl ResolvedConfig {
             special_pid_ns: self.runtime.special_pid_ns,
             proc_offsets_pid_ns: self.runtime.proc_offsets_pid_ns,
             input_pid: self.input_pid,
+            runtime_pid_binding: false,
             runtime_capabilities: dwarf_runtime_capabilities_from_kernel(
                 &self.kernel_capabilities,
                 self.ebpf_config.sleepable_uprobe,

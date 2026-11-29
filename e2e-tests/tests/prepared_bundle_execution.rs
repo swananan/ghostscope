@@ -1048,6 +1048,80 @@ fn test_prepared_bundle_target_mode_traces_late_start_and_restart() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn test_prepared_bundle_runtime_pid_namespace_binding() -> Result<()> {
+    common::init();
+    let caps = ghostscope_loader::KernelCapabilities::detect_for_startup(false)?;
+    if !caps.supports_uprobe_multi || !caps.supports_ns_current_pid_tgid_helper {
+        eprintln!("prepared namespace test requires multi-uprobes and PID namespace helper");
+        return Ok(());
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .context("repo root")?;
+    for perf in [false, true] {
+        let fixture = Fixture::new(perf)?;
+        let bundle = fixture.directory.path().join("namespace.gsb");
+        successful(fixture.prepare(r#"trace bundle_probe { print "BOUND value={} global={} pid={} tid={} host={}", value, bundle_global, $pid, $tid, $host_pid; }"#, &bundle)?)?;
+        fs::remove_file(&fixture.debug)?;
+        let runtime_dir = tempfile::Builder::new()
+            .prefix(".ghostscope-bundle-")
+            .tempdir_in(root)?;
+        let runtime_binary = runtime_dir.path().join("target");
+        let runtime_bundle = runtime_dir.path().join("trace.gsb");
+        successful(
+            Command::new("cp")
+                .arg("--")
+                .arg(&fixture.binary)
+                .arg(&runtime_binary)
+                .output()?,
+        )?;
+        fs::copy(&bundle, &runtime_bundle)?;
+        let target = common::targets::TargetLauncher::binary(&runtime_binary)
+            .spawn()
+            .await?;
+        let other = common::targets::TargetLauncher::binary(&runtime_binary)
+            .spawn()
+            .await?;
+        let expected_pid = target.container_pid().unwrap_or(target.sandbox_pid());
+        let (code, output, errors) = common::runner::GhostscopeRunner::new()
+            .with_bundle(&runtime_bundle)
+            .with_target(&runtime_binary)
+            .attach_to(&target)
+            .timeout_secs(2)
+            .with_cli_args(["--no-status", "--script-output", "plain"])
+            .run()
+            .await?;
+        ensure!(code == 0, "bundle failed: {output}\n{errors}");
+        ensure!(
+            output.contains("BOUND value=42 global=73")
+                && output.contains("BOUND value=43 global=73"),
+            "missing main/worker globals: {output}\n{errors}"
+        );
+        let mut tids = std::collections::HashSet::new();
+        for line in output.lines().filter(|line| line.contains("BOUND value=")) {
+            ensure!(
+                line.contains(&format!("pid={expected_pid} ")),
+                "wrong PID view: {line}"
+            );
+            ensure!(
+                line.contains(&format!("host={}", target.host_pid())),
+                "unrelated process traced: {line}"
+            );
+            if let Some(tid) = line
+                .split_whitespace()
+                .find_map(|part| part.strip_prefix("tid="))
+            {
+                tids.insert(tid);
+            }
+        }
+        ensure!(tids.len() >= 2, "worker thread missing: {output}");
+        target.terminate().await?;
+        other.terminate().await?;
+    }
+    Ok(())
+}
+
 #[test]
 fn test_inspect_bundle_without_target_files_or_privileges() -> Result<()> {
     common::init();
