@@ -91,7 +91,13 @@ identity checks, including modules not mapped yet.
 - Process-scoped multi-uprobe support is required on the runtime kernel, including
   correct coverage of worker threads. Preparation does not require this support
   on its own kernel. Runtime also requires `bpf_get_ns_current_pid_tgid`.
-- `bt` / `backtrace`, including nested uses, are rejected during preparation.
+- `bt` / `backtrace` uses saved CFI, including the tail-call step program for deep
+  stacks. Function names, parameters, source locations, inline frames, and `full`
+  name variants are saved per module; `raw` still displays addresses. Include every
+  module needed for unwinding with `--module`. An unprepared module has no saved
+  CFI or symbols and can stop the unwind; runtime does not discover debug files.
+  Existing compact-CFI limitations still apply. Sleepable bundles use the portable
+  five-frame inline limit, without assuming sleepable tail-call support.
 - `$input_pid` is unavailable during preparation. `$pid` and `$tid` are read at
   probe time using the same resolved PID namespace as normal script mode. Namespace
   identities are bound when loading BPF, so one bundle can be reused across containers.
@@ -109,7 +115,8 @@ identity checks, including modules not mapped yet.
 matching rules. `--debug-file` applies to the primary module; additional modules
 use normal debuglink, configured search paths, and debuginfod discovery.
 The bundle stores its module identities, script, compilation configuration, probe
-attachment offsets, eBPF objects, and event-decoding type/context tables. Debug
+attachment offsets, eBPF objects, event-decoding type/context tables, and any
+backtrace CFI and source-display tables. Debug
 files and source files are not required by `run-bundle`.
 
 Every module binary must remain byte-for-byte identical. In particular, strip or
@@ -119,11 +126,14 @@ at another location, pass `run-bundle ... -t /new/path/to/app`; its module cooki
 must also match. A target without an ELF build ID must retain its filesystem
 identity, so copying it to a different inode requires preparing another bundle.
 
-Bundles use a versioned JSON format and are limited to 64 MiB. Treat a bundle as
+Bundles use a versioned JSON format and are limited to 64 MiB. Backtrace preparation
+limits display intervals to 131,072 per module and CFI rows to the saved
+`backtrace_unwind_rows_max_entries` map capacity; exceeding either limit fails
+preparation rather than silently dropping metadata. Treat a bundle as
 executable code: run only artifacts from a trusted preparation workflow. The
 identity checks establish which target it was prepared for, not who produced it.
 Reprepare after changing the target, script, compilation configuration, or
-GhostScope version. The runtime-binding schema is version 3; earlier bundles must
+GhostScope version. The schema with runtime binding and saved backtraces is version 4; earlier bundles must
 be prepared again, including single-module bundles.
 
 The runtime uses the saved eBPF configuration rather than the current user's

@@ -47,6 +47,7 @@ impl<'a> FrameRenderInput<'a> {
 
 #[derive(Debug)]
 pub struct BacktraceRenderer {
+    prepared_symbols: HashMap<u64, Vec<ghostscope_dwarf::PreparedDisplayRange>>,
     #[cfg(test)]
     frame_cache: SimpleCache<FrameRenderCacheKey, Vec<String>>,
     frame_display_cache: SimpleCache<FrameRenderCacheKey, Vec<BacktraceDisplayFrame>>,
@@ -56,6 +57,7 @@ pub struct BacktraceRenderer {
 impl Default for BacktraceRenderer {
     fn default() -> Self {
         Self {
+            prepared_symbols: HashMap::new(),
             #[cfg(test)]
             frame_cache: SimpleCache::new(FRAME_RENDER_CACHE_MAX_ENTRIES),
             frame_display_cache: SimpleCache::new(FRAME_RENDER_CACHE_MAX_ENTRIES),
@@ -153,6 +155,15 @@ struct StatusCacheKey {
 }
 
 impl BacktraceRenderer {
+    pub fn with_prepared_symbols(
+        symbols: HashMap<u64, Vec<ghostscope_dwarf::PreparedDisplayRange>>,
+    ) -> Self {
+        Self {
+            prepared_symbols: symbols,
+            ..Self::default()
+        }
+    }
+
     pub fn render_event_for_tui(
         &mut self,
         event: &ParsedTraceEvent,
@@ -580,6 +591,54 @@ impl BacktraceRenderer {
             return frames;
         }
 
+        if let Some(module) = &module {
+            if let Some(ranges) = self.prepared_symbols.get(&module.cookie) {
+                let position = ranges.partition_point(|range| range.start <= lookup_pc);
+                if let Some(range) = position
+                    .checked_sub(1)
+                    .and_then(|position| ranges.get(position))
+                    .filter(|range| lookup_pc < range.end)
+                {
+                    let info = if full { &range.full } else { &range.short };
+                    let module_text = format_module_offset(&module.module_path, frame_pc);
+                    let make_frame =
+                        |function, location, parameters, inline| BacktraceDisplayFrame {
+                            index,
+                            inline,
+                            function,
+                            parameters,
+                            address: None,
+                            location,
+                            module: module_text.clone(),
+                            raw_ip: None,
+                            cookie: None,
+                            flags: None,
+                        };
+                    let mut frames = Vec::new();
+                    if inline {
+                        for frame in &info.inline_frames {
+                            if frame.function.is_some() {
+                                frames.push(make_frame(
+                                    frame.function.clone(),
+                                    frame.location.as_ref().map(format_prepared_line_info),
+                                    Vec::new(),
+                                    true,
+                                ));
+                            }
+                        }
+                    }
+                    frames.push(make_frame(
+                        info.function.clone(),
+                        info.location.as_ref().map(format_prepared_line_info),
+                        info.parameters.iter().map(format_parameter).collect(),
+                        false,
+                    ));
+                    self.frame_display_cache.insert(cache_key, frames.clone());
+                    return frames;
+                }
+            }
+        }
+
         let resolved = analyzer
             .zip(module.as_ref())
             .and_then(|(analyzer, module)| {
@@ -873,10 +932,18 @@ fn raw_display_frame(
     }
 }
 
+fn format_prepared_line_info(line: &ghostscope_dwarf::PreparedSourceLocation) -> String {
+    format_source_coordinates(&line.file_path, line.line_number, line.column)
+}
+
 fn format_line_info(line: &ghostscope_dwarf::PcLineInfo) -> String {
-    match line.column {
-        Some(column) => format!("{}:{}:{}", line.file_path, line.line_number, column),
-        None => format!("{}:{}", line.file_path, line.line_number),
+    format_source_coordinates(&line.file_path, line.line_number, line.column)
+}
+
+fn format_source_coordinates(file: &str, line: u32, column: Option<u32>) -> String {
+    match column {
+        Some(column) => format!("{file}:{line}:{column}"),
+        None => format!("{file}:{line}"),
     }
 }
 

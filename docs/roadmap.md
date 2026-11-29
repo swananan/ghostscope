@@ -50,5 +50,5 @@ GhostScope is still evolving quickly. The milestones below are ordered from “s
 - This will come after the core functionality stabilizes to avoid diluting near-term focus.
 
 ## Prepared trace bundles
-- The CLI `prepare` / `run-bundle` first milestone moves DWARF parsing and LLVM codegen out of repeated attach operations for host processes. See [Prepared trace bundles](prepared-traces.md) for compatibility requirements and current exclusions.
-- Follow-up work includes runtime PID-namespace binding and module-level CFI/symbol providers for backtraces.
+- The CLI `prepare` / `run-bundle` first milestone moves DWARF parsing and LLVM codegen out of repeated attach operations for host and container processes. See [Prepared trace bundles](prepared-traces.md) for compatibility requirements and limits.
+- Runtime PID-namespace binding and module-level CFI/source-display providers are supported. `inspect-bundle` reads saved metadata without target files or tracing privileges.

@@ -10,9 +10,10 @@ use std::path::Path;
 use crate::config::settings::{EbpfConfig, ValueAdapterConfig};
 
 // Bump when the stored probe/context schema or compiled runtime ABI changes.
-const FORMAT_VERSION: u32 = 3;
+const FORMAT_VERSION: u32 = 4;
 const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_MODULES: usize = 64;
+pub(super) const MAX_DISPLAY_RANGES: usize = 131_072;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +35,8 @@ pub(super) struct Module {
     pub path: String,
     pub sha256: [u8; 32],
     pub cookie: u64,
+    pub unwind_rows: Vec<ghostscope_protocol::BacktraceUnwindRow>,
+    pub display_ranges: Vec<ghostscope_dwarf::PreparedDisplayRange>,
 }
 
 impl Module {
@@ -44,6 +47,8 @@ impl Module {
             path,
             sha256,
             cookie,
+            unwind_rows: Vec::new(),
+            display_ranges: Vec::new(),
         })
     }
 
@@ -72,11 +77,22 @@ pub(super) struct Probe {
     pub assigned_trace_id: u32,
     trace_context: ghostscope_protocol::TraceContext,
     resolved_address_index: Option<usize>,
+    pub backtrace: Option<BacktraceProbe>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct BacktraceProbe {
+    /// Retain compiler order: bytecode uses indexes into the combined row array.
+    modules: Vec<usize>,
+    /// The compiler's single-module fallback has no module-range map.
+    local_rows: Vec<ghostscope_protocol::BacktraceUnwindRow>,
+    tail_call_program: Option<String>,
 }
 
 impl Bundle {
     pub fn from_compilation(
-        modules: Vec<Module>,
+        mut modules: Vec<Module>,
         script: String,
         ebpf: EbpfConfig,
         value_adapter: ValueAdapterConfig,
@@ -91,10 +107,51 @@ impl Bundle {
             .uprobe_configs
             .into_iter()
             .map(|config| {
-                ensure!(
-                    !config.uses_backtrace,
-                    "prepare does not support bt/backtrace yet"
-                );
+                let backtrace = if config.uses_backtrace {
+                    let mut row_modules = Vec::new();
+                    let mut row_start = 0;
+                    for (cookie, range) in &config.backtrace_module_row_ranges {
+                        ensure!(
+                            range.row_start as usize == row_start,
+                            "non-contiguous compiled backtrace rows"
+                        );
+                        let rows = config
+                            .backtrace_unwind_rows
+                            .get(range.row_start as usize..range.row_end as usize)
+                            .context("invalid compiled backtrace row range")?;
+                        let index = modules
+                            .iter()
+                            .position(|module| module.cookie == *cookie)
+                            .context("backtrace module was not prepared")?;
+                        let saved = &mut modules[index].unwind_rows;
+                        ensure!(
+                            saved.is_empty() || saved == rows,
+                            "inconsistent compiled backtrace rows"
+                        );
+                        if saved.is_empty() {
+                            saved.extend_from_slice(rows);
+                        }
+                        row_modules.push(index);
+                        row_start = range.row_end as usize;
+                    }
+                    ensure!(
+                        row_modules.is_empty() || row_start == config.backtrace_unwind_rows.len(),
+                        "incomplete compiled backtrace row ranges"
+                    );
+                    Some(BacktraceProbe {
+                        local_rows: if row_modules.is_empty() {
+                            config.backtrace_unwind_rows
+                        } else {
+                            Vec::new()
+                        },
+                        modules: row_modules,
+                        tail_call_program: config
+                            .backtrace_tail_call_program
+                            .map(|program| program.step_program_name),
+                    })
+                } else {
+                    None
+                };
                 let module = modules
                     .iter()
                     .position(|module| module.path == config.binary_path)
@@ -113,6 +170,7 @@ impl Bundle {
                     assigned_trace_id: config.assigned_trace_id,
                     trace_context: config.trace_context,
                     resolved_address_index: config.resolved_address_index,
+                    backtrace,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -196,6 +254,22 @@ impl Bundle {
         let mut paths = std::collections::HashSet::new();
         let mut cookies = std::collections::HashSet::new();
         for module in &self.modules {
+            validate_unwind_rows(
+                &module.unwind_rows,
+                self.ebpf.backtrace_unwind_rows_max_entries,
+            )?;
+            ensure!(
+                module.display_ranges.len() <= MAX_DISPLAY_RANGES,
+                "bundle symbol range limit exceeded"
+            );
+            let mut previous_end = 0;
+            for range in &module.display_ranges {
+                ensure!(
+                    range.start < range.end && range.start >= previous_end,
+                    "invalid or overlapping bundle symbol ranges"
+                );
+                previous_end = range.end;
+            }
             ensure!(
                 !module.path.is_empty() && paths.insert(&module.path),
                 "empty or duplicate module path in bundle"
@@ -208,6 +282,43 @@ impl Bundle {
         }
         let mut ids = std::collections::HashSet::new();
         for probe in &self.probes {
+            if let Some(backtrace) = &probe.backtrace {
+                ensure!(
+                    backtrace.modules.is_empty() || backtrace.local_rows.is_empty(),
+                    "bundle mixes local and module backtrace rows"
+                );
+                validate_unwind_rows(
+                    &backtrace.local_rows,
+                    self.ebpf.backtrace_unwind_rows_max_entries,
+                )?;
+                let mut row_modules = std::collections::HashSet::new();
+                let mut row_count = backtrace.local_rows.len();
+                for index in &backtrace.modules {
+                    let module = self
+                        .modules
+                        .get(*index)
+                        .context("invalid backtrace module index in bundle")?;
+                    ensure!(
+                        row_modules.insert(index),
+                        "duplicate backtrace module index in bundle"
+                    );
+                    ensure!(
+                        !module.unwind_rows.is_empty(),
+                        "empty backtrace module rows in bundle"
+                    );
+                    row_count += module.unwind_rows.len();
+                }
+                ensure!(
+                    row_count <= self.ebpf.backtrace_unwind_rows_max_entries as usize,
+                    "bundle backtrace rows exceed map capacity"
+                );
+                if let Some(name) = &backtrace.tail_call_program {
+                    ensure!(
+                        !name.is_empty() && !name.contains('\0'),
+                        "invalid backtrace tail-call program name"
+                    );
+                }
+            }
             ensure!(
                 probe.module < self.modules.len(),
                 "invalid probe module index in bundle"
@@ -307,22 +418,48 @@ impl Bundle {
         let configs: Vec<_> = self
             .probes
             .into_iter()
-            .map(|probe| UProbeConfig {
-                trace_pattern: TracePattern::Address(probe.function_address),
-                binary_path: paths[probe.module].clone(),
-                function_name: probe.function_name,
-                function_address: Some(probe.function_address),
-                uprobe_offset: Some(probe.uprobe_offset),
-                target_pid: pid,
-                ebpf_bytecode: probe.ebpf_bytecode,
-                ebpf_function_name: probe.ebpf_function_name,
-                assigned_trace_id: probe.assigned_trace_id,
-                trace_context: probe.trace_context,
-                backtrace_unwind_rows: Vec::new(),
-                backtrace_module_row_ranges: Vec::new(),
-                backtrace_tail_call_program: None,
-                uses_backtrace: false,
-                resolved_address_index: probe.resolved_address_index,
+            .map(|probe| {
+                let uses_backtrace = probe.backtrace.is_some();
+                let mut rows = Vec::new();
+                let mut ranges = Vec::new();
+                let mut tail_call_program = None;
+                if let Some(backtrace) = probe.backtrace {
+                    rows = backtrace.local_rows;
+                    for index in backtrace.modules {
+                        let module = &self.modules[index];
+                        let row_start = rows.len() as u32;
+                        rows.extend_from_slice(&module.unwind_rows);
+                        ranges.push((
+                            module.cookie,
+                            ghostscope_protocol::BacktraceModuleRowRange {
+                                row_start,
+                                row_end: rows.len() as u32,
+                            },
+                        ));
+                    }
+                    tail_call_program = backtrace.tail_call_program.map(|step_program_name| {
+                        ghostscope_compiler::ebpf::context::BacktraceTailCallProgram {
+                            step_program_name,
+                        }
+                    });
+                }
+                UProbeConfig {
+                    trace_pattern: TracePattern::Address(probe.function_address),
+                    binary_path: paths[probe.module].clone(),
+                    function_name: probe.function_name,
+                    function_address: Some(probe.function_address),
+                    uprobe_offset: Some(probe.uprobe_offset),
+                    target_pid: pid,
+                    ebpf_bytecode: probe.ebpf_bytecode,
+                    ebpf_function_name: probe.ebpf_function_name,
+                    assigned_trace_id: probe.assigned_trace_id,
+                    trace_context: probe.trace_context,
+                    backtrace_unwind_rows: rows,
+                    backtrace_module_row_ranges: ranges,
+                    backtrace_tail_call_program: tail_call_program,
+                    uses_backtrace,
+                    resolved_address_index: probe.resolved_address_index,
+                }
             })
             .collect();
         CompilationResult {
@@ -337,6 +474,26 @@ impl Bundle {
             uprobe_configs: configs,
         }
     }
+}
+
+fn validate_unwind_rows(rows: &[ghostscope_protocol::BacktraceUnwindRow], max: u32) -> Result<()> {
+    ensure!(
+        rows.len() <= max as usize,
+        "bundle backtrace rows exceed map capacity"
+    );
+    let mut previous_start = 0;
+    for row in rows {
+        ensure!(
+            row.pc_start < row.pc_end && row.pc_start >= previous_start,
+            "invalid or unsorted bundle backtrace rows"
+        );
+        ensure!(
+            row.reserved == [0; 2],
+            "invalid reserved backtrace row bytes"
+        );
+        previous_start = row.pc_start;
+    }
+    Ok(())
 }
 
 pub(super) fn fingerprint(file: &mut File) -> Result<[u8; 32]> {
@@ -387,6 +544,8 @@ mod tests {
                     path: path.into(),
                     sha256: [0; 32],
                     cookie: index as u64,
+                    unwind_rows: Vec::new(),
+                    display_ranges: Vec::new(),
                 })
                 .collect(),
             script: String::new(),
@@ -403,6 +562,7 @@ mod tests {
                     assigned_trace_id: index as u32,
                     trace_context: Default::default(),
                     resolved_address_index: None,
+                    backtrace: None,
                 })
                 .collect(),
         };
@@ -501,6 +661,8 @@ mod tests {
             modules: vec![Module {
                 path: "unused".into(),
                 sha256: [0; 32],
+                unwind_rows: Vec::new(),
+                display_ranges: Vec::new(),
                 cookie: 1,
             }],
             script: String::new(),
@@ -516,6 +678,7 @@ mod tests {
                 assigned_trace_id: 1,
                 trace_context: context,
                 resolved_address_index: None,
+                backtrace: None,
             }],
         };
         let directory = tempfile::tempdir()?;

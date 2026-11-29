@@ -23,6 +23,8 @@ struct ModuleSummary<'a> {
     path: &'a str,
     sha256: String,
     cookie: String,
+    unwind_rows: usize,
+    symbol_ranges: usize,
 }
 
 #[derive(Serialize)]
@@ -33,6 +35,7 @@ struct ProbeSummary<'a> {
     address: String,
     file_offset: String,
     bytecode_bytes: usize,
+    backtrace: bool,
 }
 
 impl<'a> From<&'a Bundle> for Summary<'a> {
@@ -70,6 +73,8 @@ impl<'a> From<&'a Bundle> for Summary<'a> {
                         .map(|byte| format!("{byte:02x}"))
                         .collect(),
                     cookie: format!("0x{:016x}", module.cookie),
+                    unwind_rows: module.unwind_rows.len(),
+                    symbol_ranges: module.display_ranges.len(),
                 })
                 .collect(),
             probes: bundle
@@ -82,6 +87,7 @@ impl<'a> From<&'a Bundle> for Summary<'a> {
                     address: format!("0x{:x}", probe.function_address),
                     file_offset: format!("0x{:x}", probe.uprobe_offset),
                     bytecode_bytes: probe.ebpf_bytecode.len(),
+                    backtrace: probe.backtrace.is_some(),
                 })
                 .collect(),
             script: &bundle.script,
@@ -117,8 +123,8 @@ pub(crate) fn inspect(args: InspectBundleArgs) -> Result<()> {
     for (index, module) in summary.modules.iter().enumerate() {
         writeln!(
             output,
-            "  [{index}] {}\n      SHA-256: {}\n      Cookie: {}",
-            module.path, module.sha256, module.cookie
+            "  [{index}] {}\n      SHA-256: {}\n      Cookie: {}\n      Backtrace: {} unwind rows, {} symbol ranges",
+            module.path, module.sha256, module.cookie, module.unwind_rows, module.symbol_ranges
         )?;
     }
     writeln!(output, "Probes ({}):", summary.probes.len())?;

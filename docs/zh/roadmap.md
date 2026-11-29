@@ -50,5 +50,5 @@ GhostScope 仍处在快速演进阶段，以下里程碑按照“优先修补基
 - 待核心能力稳定后再启动该特性，以免分散目前的开发精力。
 
 ## 预编译 trace bundle
-- CLI `prepare` / `run-bundle` 首版将宿主机进程重复附加时的 DWARF 解析与 LLVM 编译前移。兼容要求和当前限制见[预编译 trace bundle](prepared-traces.md)。
-- 后续支持运行时 PID namespace 绑定，以及用于 backtrace 的模块级 CFI/符号提供器。
+- CLI `prepare` / `run-bundle` 将宿主机与容器进程重复附加时的 DWARF 解析与 LLVM 编译前移。兼容要求和当前限制见[预编译 trace bundle](prepared-traces.md)。
+- 已支持运行时 PID namespace 绑定和 backtrace 模块级 CFI/源码展示信息。`inspect-bundle` 可在没有目标文件和追踪权限时查看保存的元数据。

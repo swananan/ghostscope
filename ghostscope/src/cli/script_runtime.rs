@@ -405,7 +405,9 @@ pub(crate) async fn monitor_cli_session(
     let mut output_writer = super::script_output_writer::ScriptOutputWriter::stdout()?;
     let mut diagnostic_writer = super::script_output_writer::ScriptOutputWriter::stderr()?;
     let mut diagnostics = String::new();
-    let mut backtrace_renderer = crate::trace::backtrace::BacktraceRenderer::default();
+    let mut backtrace_renderer = crate::trace::backtrace::BacktraceRenderer::with_prepared_symbols(
+        std::mem::take(&mut session.prepared_backtrace_symbols),
+    );
     // Trace metadata is fixed after attachment; avoid cloning scripts and static
     // value diagnostics on every event in a high-volume JSONL stream.
     let output_traces: std::collections::HashMap<_, _> =

@@ -513,6 +513,8 @@ pub struct GhostSession {
     pub coordinator: Arc<Mutex<ProcessManager>>, // Manages PID/module offsets prefill and application
     coordinator_snapshot: ProcessManagerSnapshotReader,
     pub sysmon: Option<Arc<Mutex<ProcessSysmon>>>, // Realtime process monitor (exec/fork/exit)
+    pub(crate) prepared_backtrace_symbols:
+        std::collections::HashMap<u64, Vec<ghostscope_dwarf::PreparedDisplayRange>>,
     target_backtrace_runtime_modules_enabled: bool,
     backtrace_runtime_known_cookies: BTreeSet<u64>,
     backtrace_runtime_attempted_cookies: BTreeSet<u64>,
@@ -554,6 +556,7 @@ impl GhostSession {
             coordinator,
             coordinator_snapshot,
             sysmon: None,
+            prepared_backtrace_symbols: Default::default(),
             target_backtrace_runtime_modules_enabled: false,
             backtrace_runtime_known_cookies: BTreeSet::new(),
             backtrace_runtime_attempted_cookies: BTreeSet::new(),
@@ -694,6 +697,7 @@ impl GhostSession {
             coordinator,
             coordinator_snapshot,
             sysmon: None,
+            prepared_backtrace_symbols: Default::default(),
             target_backtrace_runtime_modules_enabled: false,
             backtrace_runtime_known_cookies: BTreeSet::new(),
             backtrace_runtime_attempted_cookies: BTreeSet::new(),

@@ -172,7 +172,8 @@ pub const PID_ALIAS_VALUE_SIZE: usize = std::mem::size_of::<PidAliasValue>();
 /// identity, DWARF parsing, and symbolization, while eBPF receives only the
 /// compact rules it can execute safely.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BacktraceUnwindRow {
     pub pc_start: u64,
     pub pc_end: u64,

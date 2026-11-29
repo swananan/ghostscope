@@ -5,7 +5,6 @@ pub(crate) use inspect::inspect;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
-use ghostscope_compiler::script::Statement;
 use ghostscope_loader::KernelCapabilities;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -17,7 +16,7 @@ use std::time::Instant;
 use crate::config::args::{PrepareArgs, RunBundleArgs};
 use crate::config::{Args, Config, ResolvedConfig, UserConfig};
 use crate::core::GhostSession;
-use artifact::{Bundle, Module, MAX_MODULES};
+use artifact::{Bundle, Module, MAX_DISPLAY_RANGES, MAX_MODULES};
 
 // This is a compilation profile, not a probe of the preparing machine's kernel.
 // Runtime must explicitly verify it before loading any saved bytecode.
@@ -30,27 +29,6 @@ fn compilation_profile(user: &UserConfig) -> KernelCapabilities {
         supports_sleepable_uprobe: user.ebpf_config.sleepable_uprobe,
         supports_sleepable_tail_calls: false,
     }
-}
-
-fn reject_backtrace(statements: &[Statement]) -> Result<()> {
-    for statement in statements {
-        match statement {
-            Statement::Backtrace(_) => anyhow::bail!("prepare does not support bt/backtrace yet"),
-            Statement::TracePoint { body, .. } | Statement::Block(body) => reject_backtrace(body)?,
-            Statement::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                reject_backtrace(then_body)?;
-                if let Some(body) = else_body {
-                    reject_backtrace(std::slice::from_ref(body))?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
@@ -85,7 +63,6 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
         (_, Some(file)) => std::fs::read_to_string(file).context("cannot read trace script")?,
         _ => anyhow::bail!("prepare requires --script or --script-file"),
     };
-    reject_backtrace(&ghostscope_compiler::script::parser::parse(&script)?.statements)?;
     let target = std::fs::canonicalize(user.target_path.as_ref().context("prepare requires -t")?)?;
     let target = ghostscope_process::module_probe::module_path_str(&target)?.to_owned();
     user.target_path = Some(target.clone());
@@ -123,7 +100,18 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
         options.target_binary_path = None;
     }
     let compiled = crate::script::compile_script_for_cli(&script, &mut session, &options)?;
-    for module in &modules {
+    let has_backtrace = compiled
+        .uprobe_configs
+        .iter()
+        .any(|probe| probe.uses_backtrace);
+    for module in &mut modules {
+        if has_backtrace {
+            module.display_ranges = session
+                .process_analyzer
+                .as_ref()
+                .context("missing preparation analyzer")?
+                .prepare_display_ranges(std::path::Path::new(&module.path), MAX_DISPLAY_RANGES)?;
+        }
         module
             .open_verified(&module.path)
             .context("module changed during preparation")?;
@@ -147,7 +135,7 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
 
 pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     let started = Instant::now();
-    let bundle = Bundle::read(&args.bundle)?;
+    let mut bundle = Bundle::read(&args.bundle)?;
     let paths = bundle.resolve_module_paths(args.target.as_deref(), &args.module_paths)?;
     // Validate every module before starting sysmon or attaching any probe.
     let files: Vec<File> = bundle
@@ -206,6 +194,11 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     // No load_binary* call: the process manager only reads ELF mappings/offsets.
     let additional_paths: Vec<PathBuf> = paths[1..].iter().map(PathBuf::from).collect();
     let mut session = GhostSession::new_with_config_and_modules(&config, &additional_paths);
+    session.prepared_backtrace_symbols = bundle
+        .modules
+        .iter_mut()
+        .map(|module| (module.cookie, std::mem::take(&mut module.display_ranges)))
+        .collect();
     let mut options = config.get_compile_options(false, false, false, Some(target.clone()));
     options.runtime_pid_binding = true;
     options.input_pid = None;
