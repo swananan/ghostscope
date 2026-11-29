@@ -1398,6 +1398,99 @@ fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
 }
 
 #[test]
+fn test_prepared_bundle_target_backtrace_without_sysmon() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let caps = ghostscope_loader::KernelCapabilities::detect_for_startup(false)?;
+    if !caps.supports_uprobe_multi || !caps.supports_ns_current_pid_tgid_helper {
+        eprintln!("prepared backtrace test requires multi-uprobes and PID namespace helper");
+        return Ok(());
+    }
+    for perf in [false, true] {
+        let fixture = MultiModuleFixture::new(perf)?;
+        let dir = fixture.base.directory.path();
+        fs::write(
+            &fixture.base.config,
+            fs::read_to_string(&fixture.base.config)?
+                .replace("[ebpf]\n", "[ebpf]\nenable_sysmon_for_target = false\n"),
+        )?;
+        let bundle = dir.join("target-backtrace.gsb");
+        let mut modules = fixture.libraries.clone();
+        modules.push(fixture.loader.clone());
+        successful(fixture.base.prepare_with_modules(
+            r#"trace shared_probe { print "SAVED_BT pid={} value={}", $pid, value; bt full; }"#,
+            &bundle,
+            &modules,
+        )?)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+        ensure!(
+            saved["ebpf"]["enable_sysmon_for_target"] == false,
+            "bundle did not preserve disabled sysmon"
+        );
+        fixture.remove_debug_inputs()?;
+        fs::write(&fixture.gate, b"ready")?;
+        let targets = [fixture.start(42, false)?, fixture.start(84, true)?];
+        // Both processes must have loaded their libraries before attachment:
+        // sysmon is disabled, so only the initial mapping snapshot is available.
+        for target in &targets {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let maps = fs::read_to_string(format!("/proc/{}/maps", target.0.id()))?;
+                if fixture
+                    .libraries
+                    .iter()
+                    .all(|path| maps.contains(path.to_str().unwrap()))
+                {
+                    break;
+                }
+                ensure!(Instant::now() < deadline, "target libraries did not load");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let stdout = dir.join("target-bt.stdout");
+        let stderr = dir.join("target-bt.stderr");
+        let mut tracer = ChildGuard(
+            fixture
+                .base
+                .command()
+                .arg("run-bundle")
+                .arg(&bundle)
+                .arg("-t")
+                .arg(&fixture.base.binary)
+                .args(["--no-status", "--script-output", "plain"])
+                .stdout(Stdio::from(File::create(&stdout)?))
+                .stderr(Stdio::from(File::create(&stderr)?))
+                .spawn()?,
+        );
+        wait_for_bundle_output(&mut tracer, &stdout, &stderr, |output| {
+            targets.iter().zip([42, 84]).all(|(target, value)| {
+                // The second process never maps the primary target. It must
+                // still get complete mappings for probes in additional modules.
+                [("a", value + 1), ("b", value + 2)]
+                    .into_iter()
+                    .all(|(library, value)| {
+                        output.split("SAVED_BT ").any(|event| {
+                            event.starts_with(&format!("pid={} value={value}", target.0.id()))
+                                && event.contains("#0 shared_probe")
+                                && event.contains("#1 main")
+                                && event.contains("target.c:")
+                                && event.contains(&format!("libbundle_{library}.c:"))
+                        })
+                    })
+            })
+        })?;
+        common::termination::send_sigterm(tracer.0.id(), "target backtrace tracer")?;
+        ensure!(
+            tracer.0.wait()?.success(),
+            "target backtrace tracer failed shutdown"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_prepared_bundle_rejects_mismatch_and_overwrite() -> Result<()> {
     common::init();
     if !host_topology()? {

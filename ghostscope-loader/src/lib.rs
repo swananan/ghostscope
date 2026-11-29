@@ -408,6 +408,16 @@ fn uprobe_scope(pid: Option<i32>) -> std::result::Result<UProbeScope, ProgramErr
     }
 }
 
+/// PID namespace device/inode pairs supplied when loading a prepared program.
+/// A zero pair selects the existing host-PID fallback.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RuntimePidBinding {
+    /// Namespace used for script PID/TID values and event headers.
+    pub special_namespace: (u64, u64),
+    /// Namespace used to look up process module offsets.
+    pub offsets_namespace: (u64, u64),
+}
+
 /// Main eBPF program loader and manager
 ///
 /// Manages the lifecycle of eBPF programs and provides methods for:
@@ -415,12 +425,6 @@ fn uprobe_scope(pid: Option<i32>) -> std::result::Result<UProbeScope, ProgramErr
 /// - Attaching/detaching uprobes
 /// - Reading trace events
 /// - Managing BPF maps
-#[derive(Debug, Clone, Copy, Default)]
-pub struct RuntimePidBinding {
-    pub special_namespace: (u64, u64),
-    pub offsets_namespace: (u64, u64),
-}
-
 pub struct GhostScopeLoader {
     /// Loaded eBPF program
     bpf: Ebpf,
