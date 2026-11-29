@@ -56,8 +56,12 @@ impl App {
                             if let Event::Key(key) = &event {
                                 tracing::debug!("Raw crossterm event: {:?}", key);
                             }
+                            let awaiting_consent = self.state.debuginfod_consent.is_some();
                             if let Err(e) = self.handle_event(event).await {
                                 tracing::error!("Error handling terminal event: {}", e);
+                            }
+                            if awaiting_consent && self.state.debuginfod_consent.is_none() {
+                                loading_timeout.as_mut().reset(Instant::now() + Duration::from_secs(LOADING_TIMEOUT_SECS));
                             }
                             needs_render = true;
                         }
@@ -89,7 +93,7 @@ impl App {
                 () = tokio::time::sleep_until(next_render), if needs_render => {}
 
                 // Loading timeout - show error in loading UI
-                () = &mut loading_timeout, if !self.state.loading_state.is_ready() && !self.state.loading_state.is_failed() => {
+                () = &mut loading_timeout, if self.state.debuginfod_consent.is_none() && !self.state.loading_state.is_ready() && !self.state.loading_state.is_failed() => {
                     tracing::info!("No runtime response after {} seconds, connection timeout", LOADING_TIMEOUT_SECS);
                     self.state.set_loading_state(LoadingState::Failed("Connection timeout - no runtime response".to_string()));
                     needs_render = true;
@@ -160,6 +164,12 @@ impl App {
 
     /// Handle terminal events and convert to actions
     async fn handle_event(&mut self, event: Event) -> Result<bool> {
+        if self.state.debuginfod_consent.is_some() {
+            if let Event::Key(key) = event {
+                self.state.handle_debuginfod_consent_key(key);
+            }
+            return Ok(true);
+        }
         let mut actions_to_process = Vec::new();
 
         match event {

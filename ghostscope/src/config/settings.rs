@@ -199,7 +199,7 @@ pub enum DebuginfodMode {
     Off,
     /// Use debuginfod when URLs are available.
     On,
-    /// Reserved for future TUI confirmation support.
+    /// Confirm downloads once per TUI session; disabled in noninteractive modes.
     Ask,
 }
 

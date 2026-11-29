@@ -11,9 +11,10 @@ pub use debug_info::{
     SourceFileGroup, SourceFileInfo, TargetDebugInfo, TargetType, VariableDebugInfo,
 };
 pub use runtime::{
-    AnalysisCacheStatus, ExecutionStatus, LoadStatus, ModuleLoadingStats, RuntimeCommand,
-    RuntimeStatus, ScriptCompilationDetails, ScriptExecutionResult, TraceDefinition,
-    TraceDetailInfo, TraceLoadDetail, TraceSourceLocation, TraceStatus, TraceSummaryInfo,
+    AnalysisCacheStatus, DebuginfodConsent, ExecutionStatus, LoadStatus, ModuleLoadingStats,
+    RuntimeCommand, RuntimeStatus, ScriptCompilationDetails, ScriptExecutionResult,
+    TraceDefinition, TraceDetailInfo, TraceLoadDetail, TraceSourceLocation, TraceStatus,
+    TraceSummaryInfo,
 };
 pub use source_path::{PathSubstitution, SourcePathInfo};
 pub use trace_display::{
