@@ -16,6 +16,7 @@ use std::time::Instant;
 use crate::config::args::{PrepareArgs, RunBundleArgs};
 use crate::config::{Args, Config, ResolvedConfig, UserConfig};
 use crate::core::GhostSession;
+use crate::trace::backtrace_runtime::BacktraceRuntimeRunner;
 use artifact::{Bundle, Module, MAX_DISPLAY_RANGES, MAX_MODULES};
 
 // This is a compilation profile, not a probe of the preparing machine's kernel.
@@ -199,6 +200,25 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         .iter_mut()
         .map(|module| (module.cookie, std::mem::take(&mut module.display_ranges)))
         .collect();
+    if session.is_target_mode() && bundle.probes.iter().any(|probe| probe.backtrace.is_some()) {
+        // Seed both eBPF ranges and renderer snapshots before any probe can
+        // fire, even when sysmon is disabled. Include processes that map only
+        // an additional prepared module, without loading their DWARF.
+        let max_entries = config.ebpf_config.proc_module_offsets_max_entries as u32;
+        ghostscope_process::pinned_bpf_maps::ensure_pinned_proc_offsets_exists(max_entries)?;
+        ghostscope_process::pinned_bpf_maps::ensure_pinned_pid_aliases_exists(max_entries)?;
+        ghostscope_process::pinned_bpf_maps::ensure_pinned_proc_module_ranges_exist(max_entries)?;
+        let mut coordinator = session
+            .coordinator
+            .lock()
+            .expect("coordinator mutex poisoned");
+        for path in &paths {
+            BacktraceRuntimeRunner::prepare_target_module_mappings(&mut coordinator, path)
+                .with_context(|| {
+                    format!("cannot initialize prepared backtrace mappings for {path}")
+                })?;
+        }
+    }
     let mut options = config.get_compile_options(false, false, false, Some(target.clone()));
     options.runtime_pid_binding = true;
     options.input_pid = None;

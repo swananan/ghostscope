@@ -50,7 +50,8 @@ sudo ghostscope run-bundle trace.gsb -p <PID>
 
 使用 `-p` 时主模块必须已经映射，附加库可以稍后通过 `dlopen` 加载。不使用 `-p`
 时各模块独立跟踪，也能覆盖只加载附加库、没有映射主模块的进程。后续加载和新进程的
-运行时偏移维护需要 bundle 保存的 sysmon 设置允许相应模块跟踪。
+运行时偏移维护需要 bundle 保存的 sysmon 设置允许相应模块跟踪。关闭 sysmon 时，
+prepared backtrace 仍会在附加前为现有进程初始化完整模块映射，但不会跟踪后续映射变化。
 
 部署路径可以逐个覆盖：
 

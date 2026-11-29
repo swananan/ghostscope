@@ -70,7 +70,9 @@ With `-p`, the primary module must already be mapped; additional libraries can
 be loaded later with `dlopen`. Without `-p`, each prepared module is tracked
 independently, including in processes that do not map the primary module.
 The saved sysmon settings must allow module tracking for late mappings and new
-processes to receive runtime offsets.
+processes to receive runtime offsets. With sysmon disabled, prepared backtraces
+still initialize full module mappings for existing processes before attachment;
+later mapping changes are not tracked.
 
 Paths may be relocated independently:
 
