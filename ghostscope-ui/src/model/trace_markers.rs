@@ -128,6 +128,38 @@ mod tests {
     }
 
     #[test]
+    fn snapshots_correct_markers_after_partially_successful_batch_operations() {
+        let mut state = SourcePanelState::new();
+        state.file_path = Some("/src/main.c".into());
+        let location = TraceSourceLocation {
+            file_path: "/src/main.c".into(),
+            line_number: 12,
+        };
+        state.record_trace(1, Some(&location), true);
+        state.record_trace(2, Some(&location), true);
+        state.apply_trace_status(&RuntimeStatus::AllTracesDisabled {
+            count: 2,
+            error: None,
+        });
+        // The runtime can fail to disable one actor. Its authoritative snapshot
+        // must restore an active marker, even after the aggregate response.
+        state.apply_trace_status(&RuntimeStatus::TraceLocationsUpdated {
+            traces: vec![crate::events::TraceDetailInfo {
+                trace_id: 2,
+                target_display: "run".into(),
+                binary_path: "/app".into(),
+                pc: 1,
+                status: TraceStatus::Active,
+                duration: "0s".into(),
+                source_location: Some(location),
+            }],
+        });
+        assert!(state.traced_lines.contains(&12));
+        assert!(state.disabled_lines.is_empty());
+        assert!(!state.trace_locations.contains_key(&1));
+    }
+
+    #[test]
     fn function_target_uses_explicit_location_without_parsing_its_name() {
         let mut state = SourcePanelState::new();
         state.file_path = Some("/mapped/source.rs".into());
