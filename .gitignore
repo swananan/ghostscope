@@ -73,6 +73,11 @@ e2e-tests/tests/fixtures/partitioned_ranges_program/partitioned_ranges_program
 e2e-tests/tests/fixtures/rust_global_program/target/
 e2e-tests/tests/fixtures/rust_compat_program/bin/
 e2e-tests/tests/fixtures/scalar_types_program/scalar_types_program
+e2e-tests/tests/fixtures/startup_load_report/debug_source_report
+e2e-tests/tests/fixtures/startup_load_report/debug_source_report.*
+!e2e-tests/tests/fixtures/startup_load_report/debug_source_report.c
+e2e-tests/tests/fixtures/startup_load_report/debug_source_report_*
+e2e-tests/tests/fixtures/startup_load_report/bad.debug
 e2e-tests/tests/fixtures/sample_program/sample_lib.o
 e2e-tests/tests/fixtures/sample_program/sample_program
 e2e-tests/tests/fixtures/sample_program/sample_program.o
