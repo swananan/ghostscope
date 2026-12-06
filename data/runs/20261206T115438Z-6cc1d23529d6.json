@@ -1,0 +1,866 @@
+{
+  "schema_version": 2,
+  "generated_at": "2026-12-06T11:54:38Z",
+  "repo_root": "/home/runner/work/ghostscope/ghostscope",
+  "corpus_dir": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out",
+  "manifest_path": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/manifest.json",
+  "result_path": "/home/runner/work/ghostscope/ghostscope/.tmp/dwarf-perf-results/main.json",
+  "parse_benchmark": {
+    "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+    "artifact_name": "parse-stress",
+    "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/parse-stress/parse_stress",
+    "runs": 10,
+    "index_usage": {
+      "prepared": 0,
+      "full_scan": 1,
+      "gnu_pubnames": 0,
+      "gdb_index": 0,
+      "debug_names": 0,
+      "rejected": 0,
+      "supplementary": 0
+    },
+    "metrics_ms": {
+      "average": 58.156,
+      "p50": 57.764,
+      "p95": 63.807,
+      "min": 55.601,
+      "max": 63.807
+    },
+    "internal_metrics_ms": {
+      "module_count": 1,
+      "parse_phase": {
+        "average": 48.4,
+        "p50": 48.0,
+        "p95": 54.0,
+        "min": 46.0,
+        "max": 54.0
+      },
+      "index_phase": {
+        "average": 8.6,
+        "p50": 8.0,
+        "p95": 10.0,
+        "min": 8.0,
+        "max": 10.0
+      },
+      "internal_total": {
+        "average": 57.5,
+        "p50": 57.0,
+        "p95": 63.0,
+        "min": 55.0,
+        "max": 63.0
+      }
+    }
+  },
+  "query_benchmark": {
+    "description": "End-to-end source-line query benchmark: source-line lookup, address resolution, and variable collection for all matched addresses.",
+    "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/query-hotspot/query_hotspot",
+    "source": {
+      "path": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/src/query-hotspot/query_hotspot.c",
+      "line": 119
+    },
+    "loading_time_ms": 1,
+    "warmup_runs": 10,
+    "runs": 10,
+    "metrics_ms": {
+      "first_run": 0.622,
+      "average": 0.6074527000000001,
+      "p50": 0.601218,
+      "p95": 0.6381709999999999,
+      "min": 0.586077,
+      "max": 0.6381709999999999
+    }
+  },
+  "query_result": {
+    "description": "Snapshot of the matched query result for the benchmarked source line.",
+    "source": {
+      "path": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/src/query-hotspot/query_hotspot.c",
+      "line": 119
+    },
+    "first_address": "0x40164f",
+    "address_count": 1,
+    "total_variables": 16
+  },
+  "corpus_manifest": {
+    "schema_version": 1,
+    "builder_image": "ghcr.io/swananan/ghostscope-dwarf-perf-builder@sha256:ed99b20a96a4fb2abc4845ca55e7e3780e97752d3281da441b8aa335b56b9ecb",
+    "compiler": {
+      "cc": "gcc",
+      "cxx": "g++",
+      "rustc": "rustc",
+      "dwarf_version": 5
+    },
+    "artifacts": [
+      {
+        "name": "query-hotspot",
+        "kind": "single-address-query",
+        "relative_path": "query-hotspot/query_hotspot",
+        "sha256": "cb837cf400627c5dec8702e46246ae4cb7a6362f548993ae5726ef2c79087b83",
+        "size_bytes": 49264,
+        "source_path": "scripts/dwarf-perf/corpus/src/query-hotspot/query_hotspot.c",
+        "query_anchor": {
+          "function": "dwarf_perf_query_hotspot",
+          "source_marker": "DWARF_PERF_QUERY_HOTSPOT",
+          "source_line": 119
+        }
+      },
+      {
+        "name": "parse-stress",
+        "kind": "fast-parse",
+        "relative_path": "parse-stress/parse_stress",
+        "sha256": "c280ebe972e59f480d298ed56ceb03c6b62013ab88ee8a8c1b3a8b905157d1b2",
+        "size_bytes": 6753512,
+        "generator": {
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        },
+        "expected_index": {
+          "kind": "full_scan",
+          "supplementary": false
+        }
+      },
+      {
+        "name": "gnu-pubnames-stress",
+        "kind": "fast-parse",
+        "language": "c",
+        "index": "gnu-pubnames",
+        "relative_path": "gnu-pubnames-stress/gnu_pubnames_stress",
+        "sha256": "71150c5d2925aaf7e7cafb554d3b8bb0df0530724bcfa8b7ba6316c470999059",
+        "size_bytes": 7074768,
+        "generator": {
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        },
+        "expected_index": {
+          "kind": "gnu_pubnames",
+          "supplementary": false
+        }
+      },
+      {
+        "name": "rust-parse-stress",
+        "kind": "fast-parse",
+        "language": "rust",
+        "relative_path": "rust-parse-stress/rust_parse_stress",
+        "sha256": "bd4f1215e319fcb7b4f146b4c166dc018b473078247714ec240e24a200edfce6",
+        "size_bytes": 62087352,
+        "generator": {
+          "script": "scripts/dwarf-perf/generate_rust_parse_stress.py",
+          "preset": "large",
+          "modules": 64,
+          "types_per_module": 24,
+          "functions_per_module": 96,
+          "generated_module_files": 64,
+          "generated_rust_files": 66
+        }
+      },
+      {
+        "name": "cpp-template-stress",
+        "kind": "fast-parse",
+        "language": "cpp",
+        "relative_path": "cpp-template-stress/cpp_template_stress",
+        "sha256": "8640e100f451f0022bf4ef60590e88a2e1d845dda8a6b8db52a53d6023e4abdb",
+        "size_bytes": 103053984,
+        "generator": {
+          "script": "scripts/dwarf-perf/generate_cpp_template_stress.py",
+          "preset": "large",
+          "units": 16,
+          "families_per_unit": 16,
+          "instantiations_per_family": 48,
+          "methods_per_family": 4,
+          "estimated_mangled_symbols": 61440,
+          "generated_cpp_files": 17
+        }
+      },
+      {
+        "name": "rust-generic-stress",
+        "kind": "fast-parse",
+        "language": "rust",
+        "relative_path": "rust-generic-stress/rust_generic_stress",
+        "sha256": "50f4913c367ae843d38c4f498892dfed549088b8dfd25c151bbbc336808e3e6f",
+        "size_bytes": 36657464,
+        "generator": {
+          "script": "scripts/dwarf-perf/generate_rust_generic_stress.py",
+          "preset": "large",
+          "modules": 16,
+          "families_per_module": 16,
+          "monomorphs_per_family": 28,
+          "estimated_mangled_symbols": 28672,
+          "generated_module_files": 16,
+          "generated_rust_files": 18
+        }
+      },
+      {
+        "name": "cpp-deep-namespace",
+        "kind": "fast-parse",
+        "language": "cpp",
+        "relative_path": "cpp-deep-namespace/cpp_deep_namespace",
+        "sha256": "a9a48c311cd4eda29c67f75c718c0e7b1b493d2ca20f5561f4710716585d55ac",
+        "size_bytes": 3302632,
+        "generator": {
+          "script": "scripts/dwarf-perf/generate_cpp_deep_namespace.py",
+          "preset": "large",
+          "units": 16,
+          "namespace_depth": 8,
+          "branches_per_unit": 16,
+          "functions_per_branch": 24,
+          "estimated_mangled_symbols": 18432,
+          "generated_cpp_files": 17
+        }
+      },
+      {
+        "name": "gdb-index-stress",
+        "kind": "fast-parse",
+        "language": "c",
+        "relative_path": "gdb-index-stress/gdb_index_stress",
+        "sha256": "6386e0ff934a36cae7b887db0bc73c9a1370f8996b095470c3cf93d648abe9f6",
+        "size_bytes": 7114424,
+        "expected_index": {
+          "kind": "gdb_index",
+          "supplementary": false
+        },
+        "generator": {
+          "source_artifact": "parse-stress",
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        }
+      },
+      {
+        "name": "debug-names-stress",
+        "kind": "fast-parse",
+        "language": "c",
+        "relative_path": "debug-names-stress/debug_names_stress",
+        "sha256": "a352070943375093909d074b14cc7d7530adb61688291ac35995f2f2d4e5e08e",
+        "size_bytes": 6913040,
+        "expected_index": {
+          "kind": "debug_names",
+          "supplementary": false
+        },
+        "generator": {
+          "source_artifact": "parse-stress",
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        }
+      },
+      {
+        "name": "supplementary-stress",
+        "kind": "fast-parse",
+        "language": "c",
+        "relative_path": "supplementary-stress/supplementary_stress",
+        "sha256": "d39fb0b72dfea4b90873ff8e9a51e6afc5194a68aa460423bb95dc337090f00b",
+        "size_bytes": 6180168,
+        "expected_index": {
+          "kind": "full_scan",
+          "supplementary": true
+        },
+        "generator": {
+          "source_artifact": "parse-stress",
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        },
+        "supplementary": {
+          "relative_path": "supplementary-stress/shared.debug",
+          "sha256": "d730b0179144ecce48610491e3c9b0802221c8f57da3df7caf853a8f06391c70",
+          "size_bytes": 434223
+        }
+      },
+      {
+        "name": "supplementary-gdb-index-stress",
+        "kind": "fast-parse",
+        "language": "c",
+        "relative_path": "supplementary-gdb-index-stress/supplementary_gdb_index_stress",
+        "sha256": "8434f54d25bb32067c4567b6ac71eb392cec0c56eb5d2182ba8a72600180e444",
+        "size_bytes": 6541464,
+        "expected_index": {
+          "kind": "gdb_index",
+          "supplementary": true
+        },
+        "generator": {
+          "source_artifact": "parse-stress",
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        },
+        "supplementary": {
+          "relative_path": "supplementary-gdb-index-stress/shared.debug",
+          "sha256": "06ec49a79e69c72045c4553af7195221f1211c632ef3f65f070562d750bcd65c",
+          "size_bytes": 435888
+        }
+      },
+      {
+        "name": "supplementary-debug-names-stress",
+        "kind": "fast-parse",
+        "language": "c",
+        "relative_path": "supplementary-debug-names-stress/supplementary_debug_names_stress",
+        "sha256": "a3d42477d8dcb3173e287977556eec1c8022cf5246f7bb04ed5fca9420e68014",
+        "size_bytes": 6551232,
+        "expected_index": {
+          "kind": "debug_names",
+          "supplementary": true
+        },
+        "generator": {
+          "source_artifact": "parse-stress",
+          "script": "scripts/dwarf-perf/generate_parse_stress.py",
+          "preset": "large",
+          "units": 48,
+          "types_per_unit": 24,
+          "functions_per_unit": 72,
+          "history_len": 16,
+          "generated_c_files": 49,
+          "generated_header_files": 50
+        },
+        "supplementary": {
+          "relative_path": "supplementary-debug-names-stress/shared.debug",
+          "sha256": "385781ae49bc704300cfd2b44e9b028aefec512ec55df1fad1d543c7370dd7b7",
+          "size_bytes": 434288
+        }
+      }
+    ],
+    "index_tools": {
+      "dwz": "dwz version 0.15",
+      "gdb": "GNU gdb (Ubuntu 15.1-1ubuntu1~24.04.1) 15.1"
+    }
+  },
+  "primary_parse_target": "parse-stress",
+  "parse_targets": {
+    "parse-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "parse-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/parse-stress/parse_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 1,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 58.156,
+        "p50": 57.764,
+        "p95": 63.807,
+        "min": 55.601,
+        "max": 63.807
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 48.4,
+          "p50": 48.0,
+          "p95": 54.0,
+          "min": 46.0,
+          "max": 54.0
+        },
+        "index_phase": {
+          "average": 8.6,
+          "p50": 8.0,
+          "p95": 10.0,
+          "min": 8.0,
+          "max": 10.0
+        },
+        "internal_total": {
+          "average": 57.5,
+          "p50": 57.0,
+          "p95": 63.0,
+          "min": 55.0,
+          "max": 63.0
+        }
+      }
+    },
+    "gnu-pubnames-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "gnu-pubnames-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/gnu-pubnames-stress/gnu_pubnames_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 0,
+        "gnu_pubnames": 1,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 22.511,
+        "p50": 22.377,
+        "p95": 23.96,
+        "min": 21.115,
+        "max": 23.96
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 17.8,
+          "p50": 18.0,
+          "p95": 19.0,
+          "min": 17.0,
+          "max": 19.0
+        },
+        "index_phase": {
+          "average": 3.7,
+          "p50": 4.0,
+          "p95": 4.0,
+          "min": 3.0,
+          "max": 4.0
+        },
+        "internal_total": {
+          "average": 21.9,
+          "p50": 22.0,
+          "p95": 23.0,
+          "min": 21.0,
+          "max": 23.0
+        }
+      }
+    },
+    "gdb-index-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "gdb-index-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/gdb-index-stress/gdb_index_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 0,
+        "gnu_pubnames": 0,
+        "gdb_index": 1,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 36.714,
+        "p50": 36.681,
+        "p95": 37.972,
+        "min": 36.131,
+        "max": 37.972
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 17.1,
+          "p50": 17.0,
+          "p95": 18.0,
+          "min": 17.0,
+          "max": 18.0
+        },
+        "index_phase": {
+          "average": 3.9,
+          "p50": 4.0,
+          "p95": 4.0,
+          "min": 3.0,
+          "max": 4.0
+        },
+        "internal_total": {
+          "average": 21.3,
+          "p50": 21.0,
+          "p95": 23.0,
+          "min": 21.0,
+          "max": 23.0
+        }
+      }
+    },
+    "debug-names-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "debug-names-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/debug-names-stress/debug_names_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 0,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 1,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 50.254,
+        "p50": 50.107,
+        "p95": 52.114,
+        "min": 48.989,
+        "max": 52.114
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 40.9,
+          "p50": 41.0,
+          "p95": 42.0,
+          "min": 40.0,
+          "max": 42.0
+        },
+        "index_phase": {
+          "average": 8.1,
+          "p50": 8.0,
+          "p95": 9.0,
+          "min": 8.0,
+          "max": 9.0
+        },
+        "internal_total": {
+          "average": 49.7,
+          "p50": 50.0,
+          "p95": 52.0,
+          "min": 48.0,
+          "max": 52.0
+        }
+      }
+    },
+    "supplementary-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "supplementary-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/supplementary-stress/supplementary_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 1,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 1
+      },
+      "metrics_ms": {
+        "average": 48.321,
+        "p50": 47.656,
+        "p95": 51.132,
+        "min": 47.274,
+        "max": 51.132
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 43.6,
+          "p50": 43.0,
+          "p95": 46.0,
+          "min": 43.0,
+          "max": 46.0
+        },
+        "index_phase": {
+          "average": 3.9,
+          "p50": 4.0,
+          "p95": 4.0,
+          "min": 3.0,
+          "max": 4.0
+        },
+        "internal_total": {
+          "average": 47.8,
+          "p50": 47.0,
+          "p95": 51.0,
+          "min": 47.0,
+          "max": 51.0
+        }
+      }
+    },
+    "supplementary-gdb-index-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "supplementary-gdb-index-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/supplementary-gdb-index-stress/supplementary_gdb_index_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 0,
+        "gnu_pubnames": 0,
+        "gdb_index": 1,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 1
+      },
+      "metrics_ms": {
+        "average": 38.368,
+        "p50": 38.223,
+        "p95": 40.0,
+        "min": 37.844,
+        "max": 40.0
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 19.1,
+          "p50": 19.0,
+          "p95": 20.0,
+          "min": 19.0,
+          "max": 20.0
+        },
+        "index_phase": {
+          "average": 3.9,
+          "p50": 4.0,
+          "p95": 4.0,
+          "min": 3.0,
+          "max": 4.0
+        },
+        "internal_total": {
+          "average": 23.2,
+          "p50": 23.0,
+          "p95": 25.0,
+          "min": 23.0,
+          "max": 25.0
+        }
+      }
+    },
+    "supplementary-debug-names-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "supplementary-debug-names-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/supplementary-debug-names-stress/supplementary_debug_names_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 0,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 1,
+        "rejected": 0,
+        "supplementary": 1
+      },
+      "metrics_ms": {
+        "average": 29.884,
+        "p50": 29.38,
+        "p95": 32.334,
+        "min": 26.734,
+        "max": 32.334
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 25.2,
+          "p50": 25.0,
+          "p95": 28.0,
+          "min": 22.0,
+          "max": 28.0
+        },
+        "index_phase": {
+          "average": 3.9,
+          "p50": 4.0,
+          "p95": 4.0,
+          "min": 3.0,
+          "max": 4.0
+        },
+        "internal_total": {
+          "average": 29.3,
+          "p50": 29.0,
+          "p95": 32.0,
+          "min": 26.0,
+          "max": 32.0
+        }
+      }
+    },
+    "rust-parse-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "rust-parse-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/rust-parse-stress/rust_parse_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 1,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 3824.954,
+        "p50": 3780.098,
+        "p95": 4200.585,
+        "min": 3704.191,
+        "max": 4200.585
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 3683.7,
+          "p50": 3641.0,
+          "p95": 4059.0,
+          "min": 3568.0,
+          "max": 4059.0
+        },
+        "index_phase": {
+          "average": 140.1,
+          "p50": 137.0,
+          "p95": 161.0,
+          "min": 136.0,
+          "max": 161.0
+        },
+        "internal_total": {
+          "average": 3824.2,
+          "p50": 3779.0,
+          "p95": 4200.0,
+          "min": 3704.0,
+          "max": 4200.0
+        }
+      }
+    },
+    "cpp-template-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "cpp-template-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/cpp-template-stress/cpp_template_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 1,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 2312.52,
+        "p50": 2293.146,
+        "p95": 2443.038,
+        "min": 2283.4,
+        "max": 2443.038
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 1814.2,
+          "p50": 1799.0,
+          "p95": 1934.0,
+          "min": 1787.0,
+          "max": 1934.0
+        },
+        "index_phase": {
+          "average": 497.1,
+          "p50": 493.0,
+          "p95": 524.0,
+          "min": 487.0,
+          "max": 524.0
+        },
+        "internal_total": {
+          "average": 2312.0,
+          "p50": 2293.0,
+          "p95": 2442.0,
+          "min": 2283.0,
+          "max": 2442.0
+        }
+      }
+    },
+    "rust-generic-stress": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "rust-generic-stress",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/rust-generic-stress/rust_generic_stress",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 1,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 1964.078,
+        "p50": 1960.913,
+        "p95": 2027.851,
+        "min": 1914.115,
+        "max": 2027.851
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 1817.3,
+          "p50": 1815.0,
+          "p95": 1872.0,
+          "min": 1769.0,
+          "max": 1872.0
+        },
+        "index_phase": {
+          "average": 145.6,
+          "p50": 144.0,
+          "p95": 155.0,
+          "min": 144.0,
+          "max": 155.0
+        },
+        "internal_total": {
+          "average": 1963.4,
+          "p50": 1960.0,
+          "p95": 2027.0,
+          "min": 1914.0,
+          "max": 2027.0
+        }
+      }
+    },
+    "cpp-deep-namespace": {
+      "description": "Fast parse benchmark: analyzer load plus initial DWARF fast-parse/index build.",
+      "artifact_name": "cpp-deep-namespace",
+      "binary": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/out/cpp-deep-namespace/cpp_deep_namespace",
+      "runs": 10,
+      "index_usage": {
+        "prepared": 0,
+        "full_scan": 1,
+        "gnu_pubnames": 0,
+        "gdb_index": 0,
+        "debug_names": 0,
+        "rejected": 0,
+        "supplementary": 0
+      },
+      "metrics_ms": {
+        "average": 110.442,
+        "p50": 110.123,
+        "p95": 112.064,
+        "min": 109.222,
+        "max": 112.064
+      },
+      "internal_metrics_ms": {
+        "module_count": 1,
+        "parse_phase": {
+          "average": 98.7,
+          "p50": 99.0,
+          "p95": 100.0,
+          "min": 98.0,
+          "max": 100.0
+        },
+        "index_phase": {
+          "average": 11.0,
+          "p50": 11.0,
+          "p95": 12.0,
+          "min": 10.0,
+          "max": 12.0
+        },
+        "internal_total": {
+          "average": 110.0,
+          "p50": 110.0,
+          "p95": 111.0,
+          "min": 109.0,
+          "max": 111.0
+        }
+      }
+    }
+  }
+}
