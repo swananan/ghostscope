@@ -74,12 +74,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     // Backtrace statements finish using these temporary slots before the next
     // statement starts. Reuse them within each function so invocation-local
     // flags and read buffers still fit alongside multiple backtraces.
-    pub(super) fn allocate_backtrace_scratch(&mut self) -> Result<BtScratch<'ctx>> {
+    pub(super) fn allocate_backtrace_scratch(
+        &mut self,
+        read_failure_scope: ReadFailureScope,
+    ) -> Result<BtScratch<'ctx>> {
         let i16_type = self.context.i16_type();
         let i32_type = self.context.i32_type();
         let i64_type = self.context.i64_type();
 
         Ok(BtScratch {
+            read_failure_scope,
             row: RuntimeBtRowScratch {
                 found_ptr: self.get_or_create_invocation_scratch("bt_row_found", i32_type)?,
                 cfa_register_ptr: self

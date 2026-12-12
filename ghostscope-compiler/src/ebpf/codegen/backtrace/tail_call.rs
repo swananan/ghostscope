@@ -161,7 +161,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             "bt_tail_initial_status",
         )?;
 
-        let scratch = self.allocate_backtrace_scratch()?;
+        let scratch = self.allocate_backtrace_scratch(ReadFailureScope::Event)?;
         let current_fn = self.current_function("initialize bt tail-call state")?;
         let done_block = self
             .context
@@ -834,7 +834,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
         let inst_buffer =
             self.dynamic_byte_gep(accum_buffer, inst_offset_i64, "bt_step_inst_buffer")?;
-        let scratch = self.allocate_backtrace_scratch()?;
+        // The entry program already wrote EndInstruction. Keep errors in the
+        // backtrace payload without carrying an unused failure flag across frames.
+        let scratch = self.allocate_backtrace_scratch(ReadFailureScope::Local)?;
         for _ in 0..BPF_BACKTRACE_FRAMES_PER_TAIL_CALL {
             self.generate_backtrace_tail_call_step_iteration(
                 plan.depth,

@@ -135,7 +135,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let module_cookie_ptr = self.build_entry_alloca(i64_type, "bt_state_module_cookie")?;
         let module_found_ptr =
             self.build_entry_alloca(self.context.bool_type(), "bt_state_module_found")?;
-        let scratch = self.allocate_backtrace_scratch()?;
+        let scratch = self.allocate_backtrace_scratch(ReadFailureScope::Event)?;
         self.builder
             .build_store(ip_ptr, raw_ip)
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::ebpf::helper_functions::ReadFailureScope;
 use crate::script::BacktraceStatement;
 use aya_ebpf_bindings::bindings::bpf_func_id::{BPF_FUNC_map_lookup_elem, BPF_FUNC_tail_call};
 use ghostscope_dwarf::{CompactUnwindRow, MemoryAccessSize, ModuleAddress};
@@ -72,6 +73,7 @@ struct RuntimeBtRowScratch<'ctx> {
 }
 
 struct BtScratch<'ctx> {
+    read_failure_scope: ReadFailureScope,
     row: RuntimeBtRowScratch<'ctx>,
     next_rbp_ptr: PointerValue<'ctx>,
     next_rbp_available_ptr: PointerValue<'ctx>,
@@ -211,7 +213,9 @@ mod tests {
                 .expect("RBP availability parameter")
                 .into_int_value(),
         };
-        let scratch = ctx.allocate_backtrace_scratch().expect("backtrace scratch");
+        let scratch = ctx
+            .allocate_backtrace_scratch(ReadFailureScope::Event)
+            .expect("backtrace scratch");
         let next = ctx
             .recover_next_frame_from_runtime_row(&row, state, &scratch)
             .expect("recover next frame");
@@ -258,6 +262,51 @@ mod tests {
                 && ir.contains("bt_required_registers_available")
                 && ir.contains("bt_required_register_unavailable_code"),
             "return-address register availability should select the frame recovery error\nIR:\n{ir}"
+        );
+    }
+
+    #[test]
+    fn tail_step_reports_read_errors_without_updating_event_status() {
+        let context = inkwell::context::Context::create();
+        let mut ctx = EbpfContext::new(
+            &context,
+            "bt_step_test",
+            Some(0),
+            &CompileOptions::default(),
+        )
+        .expect("ctx");
+        for name in [
+            "bt_state",
+            "bt_prog_array",
+            "bt_unwind_rows",
+            "event_accum_buffer",
+            "event_loss_counters",
+            "ringbuf",
+        ] {
+            let ty = context.i64_type();
+            ctx.module
+                .add_global(ty, None, name)
+                .set_initializer(&ty.const_zero());
+        }
+        let depth = 8;
+        ctx.generate_backtrace_tail_call_step_program(
+            &crate::ebpf::context::PendingBacktraceTailCall {
+                step_program_name: "step".into(),
+                depth,
+                instruction_size: INSTRUCTION_HEADER_SIZE
+                    + BACKTRACE_DATA_SIZE
+                    + usize::from(depth) * BACKTRACE_FRAME_DATA_SIZE,
+            },
+        )
+        .expect("generate backtrace step");
+        ctx.module.verify().expect("verify step IR");
+
+        let ir = ctx.module.print_to_string().to_string();
+        assert!(ir.contains("bt_ra_error_code") && ir.contains("bt_rbp_error_code"));
+        assert!(ir.contains("bt_step_stop_error"));
+        assert!(
+            !ir.contains("_gs_any_fail"),
+            "the event status was finalized before the tail call"
         );
     }
 
