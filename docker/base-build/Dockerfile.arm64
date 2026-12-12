@@ -7,16 +7,13 @@ RUN printf '%s\n' \
     'deb http://archive.debian.org/debian-security bullseye-security main' \
     > /etc/apt/sources.list
 
-ARG LLVM_VERSION=1:22.1.8~++20260613092316+e80beda6e255-1~exp1~20260613092335.86
+ARG LLVM_VERSION=1:22.1.8-1~deb11u1
 RUN set -eux; \
     test "$(dpkg --print-architecture)" = arm64; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl build-essential pkg-config libzstd-dev zlib1g-dev; \
-    curl -fsSL --retry 4 https://apt.llvm.org/llvm-snapshot.gpg.key -o /usr/share/keyrings/llvm.asc; \
-    echo '8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  /usr/share/keyrings/llvm.asc' | sha256sum -c -; \
-    echo 'deb [signed-by=/usr/share/keyrings/llvm.asc] https://apt.llvm.org/bullseye/ llvm-toolchain-bullseye-22 main' > /etc/apt/sources.list.d/llvm.list; \
     apt-get update -o Acquire::Retries=4; \
-    apt-get install -y --no-install-recommends "llvm-22-dev=$LLVM_VERSION" "libpolly-22-dev=$LLVM_VERSION"; \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=4 \
+        ca-certificates curl build-essential pkg-config libzstd-dev zlib1g-dev \
+        "llvm-22-dev=$LLVM_VERSION" "libpolly-22-dev=$LLVM_VERSION"; \
     llvm-config-22 --link-static --libnames > /dev/null; \
     mkdir -p /opt/static; \
     cp /usr/lib/aarch64-linux-gnu/libffi.a /opt/static/
