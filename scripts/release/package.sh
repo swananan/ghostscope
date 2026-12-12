@@ -13,9 +13,11 @@ python3 scripts/release/check_binary.py "$binary"
 mkdir -p target/dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-install -m 755 "$binary" "$stage/ghostscope"
-cp config.toml config-zh.toml LICENSE LICENSE-MIT LICENSE-GPL README.md "$stage/"
-archive="ghostscope-v$version-x86_64-linux.tar.gz"
-tar -czf "target/dist/$archive" -C "$stage" .
+package="ghostscope-v$version-$(uname -m)-linux"
+mkdir -m 755 "$stage/$package"
+install -m 755 "$binary" "$stage/$package/ghostscope"
+cp config.toml config-zh.toml LICENSE LICENSE-MIT LICENSE-GPL README.md "$stage/$package/"
+archive="$package.tar.gz"
+tar -czf "target/dist/$archive" -C "$stage" "$package"
 (cd target/dist && sha256sum "$archive" > "$archive.sha256")
 echo "Packaged target/dist/$archive"

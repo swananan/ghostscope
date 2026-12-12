@@ -13,7 +13,7 @@ Use GhostScope when the user wants low-overhead userspace tracing with DWARF-awa
 ## Preconditions To Mention Early
 
 - GhostScope works best when used together with the relevant source tree. If the source checkout path is unknown, first try to discover it from the shared workspace or local filesystem before asking the user.
-- Linux and x86_64 only.
+- Linux on x86_64 or AArch64, with a matching target architecture.
 - Elevated privileges are usually required. If privileges are not available yet, either grant GhostScope capabilities or prepare a `sudo` wrapper script.
 - Target binaries need DWARF debug info or a resolvable separate debug file. Re-check the current install/configuration docs before naming supported separate-debug sources or validation rules. If the user cannot provide debug info for the modules they care about, tell them variable and source-level tracing will not work reliably.
 - Verify the current `[dwarf]` search-path behavior before relying on distro debuginfo packages. Current GhostScope docs/config normally include common system debug directories by default, but users can override that list.

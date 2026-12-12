@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Reject release binaries exceeding the Linux x86_64 / glibc 2.31 baseline."""
+"""Reject release binaries exceeding the native Linux / glibc 2.31 baseline."""
+import platform
 import re
 import subprocess
 import sys
@@ -7,8 +8,10 @@ import sys
 
 def check(binary):
     header = subprocess.check_output(["readelf", "-h", binary], text=True)
-    if "ELF64" not in header or "Advanced Micro Devices X86-64" not in header:
-        raise ValueError("release binary must be x86_64 ELF64")
+    arch = platform.machine()
+    machine = {"x86_64": "Advanced Micro Devices X86-64", "aarch64": "AArch64"}.get(arch)
+    if not machine or machine not in header or "ELF64" not in header or "little endian" not in header:
+        raise ValueError(f"expected a native little-endian ELF64 binary for {arch}")
     symbols = subprocess.check_output(["objdump", "-T", binary], text=True)
     versions = {tuple(map(int, v.split("."))) for v in re.findall(r"\bGLIBC_([0-9.]+)", symbols)}
     if not versions:

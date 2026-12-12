@@ -84,7 +84,8 @@ cargo build --release
 
 ### Docker Build (Recommended for Release)
 
-Build and package with the same pinned Ubuntu 20.04 / LLVM 22 image used by CI:
+Run the release build on the target architecture. CI uses Ubuntu 20.04 on
+x86_64 and Debian 11 on AArch64. Both builders use LLVM 22.1.8 and glibc 2.31.
 
 ```bash
 bash scripts/release/build.sh
@@ -95,11 +96,13 @@ Docker, Python 3, binutils, and the usual shell/archive tools are required on th
 host. Build outputs live under `target/release-build`; archives and SHA-256
 checksums are written to `target/dist`. Existing debug builds are preserved.
 
-Packaging checks the executable version, x86_64 ELF format, glibc 2.31 ceiling,
-and absence of direct shared LLVM/libffi dependencies. CI also runs the packaged
-installer, CLI, and a real DWARF parameter tracing smoke test in a privileged
-Ubuntu 20.04 container. This checks the userspace baseline with the runner's
-kernel; it does not establish compatibility with every supported kernel version.
+Packaging checks the executable version, native ELF architecture, glibc 2.31 ceiling,
+and absence of direct shared LLVM/libffi dependencies. The install smoke test
+checks the SHA-256 checksum, manual extraction, and installation. In a privileged
+Ubuntu 20.04 container, CI traces the same DWARF parameter and global both
+directly and through a prepared bundle. The runner's kernel must support
+process-scoped multi-uprobes and `bpf_get_ns_current_pid_tgid` for bundle replay.
+This checks the userspace baseline with the runner's kernel.
 
 Before tagging a release:
 
@@ -115,7 +118,8 @@ Before tagging a release:
    without creating a release.
 
 The archive contains the executable, English/Chinese config templates, README,
-and all project license files. The install smoke test substitutes GitHub download
+and all project license files under `ghostscope-v<VERSION>-<ARCH>-linux/` (`x86_64` or `aarch64`).
+The install smoke test substitutes GitHub download
 transport with a local archive; public asset download should be checked after
 publication. The installer preserves existing user config files.
 
@@ -161,7 +165,7 @@ only that a command exits successfully.
 
 | Invariant | Minimum evidence when affected |
 |---|---|
-| `SCOPE-1` | Build/release target remains Linux x86_64, plus installer and unsupported-target ELF rejection coverage |
+| `SCOPE-1` | Linux x86_64 and AArch64 builds, installer and unsupported-target ELF rejection coverage |
 | `SAFE-1` | Generated helper/operation review and a verifier-backed load test for new eBPF behavior |
 | `IDENT-1` | Positive target attribution and a wrong-PID/module/namespace negative case |
 | `SEM-1` | A fixture with an exact source-level value oracle at a known PC, including relevant optimization/module variants |
@@ -400,9 +404,8 @@ ls gs_*.ast   # AST dumps
 
 ## ARM64 development VM
 
-ARM64 runtime support is still under development. The VM helper prepares an
-independent AArch64 Linux kernel for native eBPF/uprobe tests; preparing
-this VM does not establish full ARM64 runtime support. An ARM64
+The VM helper prepares an
+independent AArch64 Linux kernel for native eBPF/uprobe tests. An ARM64
 container using user-mode emulation on an x86 kernel is not equivalent.
 
 The host needs `qemu-system-aarch64`, `qemu-img`, AArch64 UEFI firmware, `curl`,
@@ -430,7 +433,7 @@ filter. It does not attach a uprobe or execute GhostScope e2e. The helper never 
 
 Inside the VM, copy a source checkout, install the normal project development
 dependencies, and build ARM64 fixtures locally. Do not reuse x86 fixture or Cargo
-caches. Once the ARM64 runtime is ready, start the runner **manually** in the guest:
+caches. Start the runner **manually** in the guest:
 
 ```bash
 cd /path/to/ghostscope
@@ -445,8 +448,7 @@ remain unchanged. Shut down the VM with:
 python3 scripts/e2e/vm/arm64_vm.py --state-dir "$ARM64_VM_DIR" stop
 ```
 
-ARM64 source builds are experimental. The build now permits Linux AArch64 and
-requires target ELF files to match that architecture. DWARF backtraces and
+Linux AArch64 builds require target ELF files to match that architecture. DWARF backtraces and
 executable static TLS are supported. For cross compilation, set `AYA_BPF_TARGET_ARCH=aarch64`
 in addition to the Cargo target and cross linker: Aya's bindings otherwise
 follow the build host. LLVM headers/configuration and linked libraries must be

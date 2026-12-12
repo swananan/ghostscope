@@ -25,7 +25,7 @@ Options:
   --prefix DIR          Installation prefix (default: ~/.ghostscope or PREFIX env)
   --destdir DIR         Optional staging directory prepended to installation paths
   --version VER         Release tag or semver (default: latest)
-  --arch ARCH           Target architecture: x86_64/amd64 only (default: host uname -m)
+  --arch ARCH           Target architecture: x86_64/amd64 or aarch64/arm64 (default: host uname -m)
   --from-source         Build with cargo instead of downloading a release
   --profile NAME        Cargo profile when using --from-source (release|debug)
   --skip-config         Do not create ~/.ghostscope/config.toml
@@ -105,12 +105,12 @@ github_api_request() {
 }
 
 map_arch() {
-  # Normalize the only architecture currently supported by GhostScope.
   local arch="$1"
   case "$arch" in
     x86_64|amd64) echo "x86_64" ;;
+    aarch64|arm64) echo "aarch64" ;;
     *)
-      echo "error: unsupported architecture '$arch'; GhostScope currently supports only x86_64 (amd64)" >&2
+      echo "error: unsupported architecture '$arch'; expected x86_64 (amd64) or aarch64 (arm64)" >&2
       return 1
       ;;
   esac
@@ -121,7 +121,7 @@ ensure_supported_os() {
   case "$os" in
     Linux) return 0 ;;
     *)
-      echo "error: unsupported operating system '$os'; GhostScope currently supports only Linux x86_64" >&2
+      echo "error: unsupported operating system '$os'; GhostScope requires Linux" >&2
       return 1
       ;;
   esac
@@ -182,7 +182,7 @@ release_asset_names_for_tag() {
 
   case "$arch" in
     x86_64) aliases+=("amd64") ;;
-    amd64) aliases+=("x86_64") ;;
+    aarch64) aliases+=("arm64") ;;
   esac
 
   local alias
@@ -340,8 +340,8 @@ if not assets:
 aliases = {arch}
 if arch == "x86_64":
     aliases.add("amd64")
-elif arch == "amd64":
-    aliases.add("x86_64")
+elif arch == "aarch64":
+    aliases.add("arm64")
 
 patterns = []
 for alias in aliases:
@@ -349,7 +349,6 @@ for alias in aliases:
         f"-{alias}-linux.tar.gz",
         f"-{alias}-unknown-linux-gnu.tar.gz",
         f"-{alias}.tar.gz",
-        f"{alias}.tar.gz",
     ])
 
 chosen = None
@@ -359,7 +358,7 @@ for asset in assets:
     if not url or not name:
         continue
     for pattern in patterns:
-        if pattern in name:
+        if name.endswith(pattern):
             chosen = asset
             break
     if chosen:

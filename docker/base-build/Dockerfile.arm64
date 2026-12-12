@@ -1,0 +1,27 @@
+# Native ARM64 build with the same glibc 2.31 floor as Ubuntu 20.04.
+FROM debian:bullseye-slim@sha256:29e60bc6b8355ce47307cecadb843f25c9a1ee332ed8458039cc435262677bdc
+
+# Bullseye security packages moved to the signed Debian archive after LTS.
+RUN printf '%s\n' \
+    'deb http://archive.debian.org/debian bullseye main' \
+    'deb http://archive.debian.org/debian-security bullseye-security main' \
+    > /etc/apt/sources.list
+
+ARG LLVM_VERSION=1:22.1.8-1~deb11u1
+RUN set -eux; \
+    test "$(dpkg --print-architecture)" = arm64; \
+    apt-get update -o Acquire::Retries=4; \
+    apt-get install -y --no-install-recommends -o Acquire::Retries=4 \
+        ca-certificates curl build-essential pkg-config libzstd-dev zlib1g-dev \
+        "llvm-22-dev=$LLVM_VERSION" "libpolly-22-dev=$LLVM_VERSION"; \
+    llvm-config-22 --link-static --libnames > /dev/null; \
+    mkdir -p /opt/static; \
+    cp /usr/lib/aarch64-linux-gnu/libffi.a /opt/static/
+
+ARG RUST_TOOLCHAIN=1.98.0
+RUN set -eux; \
+    curl -fsSL --retry 4 https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-unknown-linux-gnu/rustup-init -o /tmp/rustup-init; \
+    echo '9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282  /tmp/rustup-init' | sha256sum -c -; \
+    chmod +x /tmp/rustup-init; \
+    /tmp/rustup-init -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN" --component clippy,rustfmt
+ENV PATH="/root/.cargo/bin:$PATH"

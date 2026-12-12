@@ -8,11 +8,11 @@
     - uprobe 支持 (CONFIG_UPROBE_EVENTS=y) - Linux 3.5 引入
     - BPF_MAP_TYPE_PERF_EVENT_ARRAY - Linux 4.3 引入
     - 稳定的 eBPF 追踪支持 - 建议 Linux 4.4+
-- **架构**: 目前仅支持 x86_64 (AMD64)
+- **架构**: x86_64 (AMD64) 或 aarch64 (ARM64)
 - **预编译二进制运行依赖**：glibc 2.31 或更高版本、libstdc++、zlib 和 zstd
   （Debian/Ubuntu 软件包：`libstdc++6 zlib1g libzstd1`）。运行预编译二进制无需安装 Rust 或 LLVM。
 
-安装器会拒绝非 Linux 主机、非 x86_64 主机和不支持的 `--arch` 参数。运行时要求目标可执行文件或共享库为与自身架构一致的 64 位小端 ELF。实验性 ARM64 源码构建参见[限制说明](limitations.md)，安装器仍仅分发 x86_64 发布产物。
+安装器会自动识别主机架构，支持 `amd64` 和 `arm64` 作为 `x86_64` 和 `aarch64` 的别名，拒绝跨架构安装。目标可执行文件或共享库须为与运行时架构一致的 64 位小端 ELF，详见[限制说明](limitations.md)。
 
 ## 安装
 
@@ -39,25 +39,22 @@ curl -fsSL https://raw.githubusercontent.com/swananan/ghostscope/main/scripts/in
 
 ### 从 GitHub Releases 下载
 
-1. 从 [GitHub Releases](https://github.com/swananan/ghostscope/releases) 下载最新版本
+1. 从 [GitHub Releases](https://github.com/swananan/ghostscope/releases) 下载与 `uname -m` 匹配的 Linux 压缩包和对应的 `.sha256` 文件。
 
-2. 解压二进制文件：
+2. 校验文件后解压，进入对应的版本目录并确认版本。
+
 ```bash
-tar -xzf ghostscope-v0.1.8-x86_64-linux.tar.gz
+package="ghostscope-v0.1.8-$(uname -m)-linux"
+sha256sum -c "$package.tar.gz.sha256"
+tar -xzf "$package.tar.gz"
+cd "$package"
+./ghostscope --version
 ```
 
-3. 设置可执行权限：
-```bash
-chmod +x ghostscope
-```
+3. 如需全局使用，可将程序安装到系统路径。
 
-4. 移动到系统路径（可选）：
 ```bash
-sudo mv ghostscope /usr/local/bin/
-```
-
-5. 验证安装：
-```bash
+sudo install -m 755 ghostscope /usr/local/bin/ghostscope
 ghostscope --version
 ```
 

@@ -23,7 +23,15 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +42,8 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
           test "$RELEASE_TAG" = "v$version"
+      - name: Verify native architecture
+        run: test "$(uname -m)" = "${{ matrix.arch }}"
       - name: Build and package release
         run: bash scripts/release/build.sh
       - name: Verify installer with packaged release
@@ -47,12 +57,12 @@ jobs:
             python3 scripts/release/smoke_install.py target/dist/*.tar.gz
             mount -t bpf bpf /sys/fs/bpf
             stage=$(mktemp -d)
-            tar -xzf target/dist/*.tar.gz -C "$stage"
+            tar -xzf target/dist/*.tar.gz -C "$stage" --strip-components=1
             python3 scripts/release/smoke_trace.py "$stage/ghostscope"
           '
       - uses: actions/upload-artifact@v4
         with:
-          name: ghostscope-x86_64-linux-gnu
+          name: ghostscope-${{ matrix.arch }}-linux-gnu
           path: target/dist/*
           if-no-files-found: error
 
@@ -66,13 +76,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: ghostscope-x86_64-linux-gnu
+          pattern: ghostscope-*-linux-gnu
+          merge-multiple: true
           path: dist
       - name: Create draft release for review
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          for arch in x86_64 aarch64; do
+            (cd dist && sha256sum -c "ghostscope-$RELEASE_TAG-$arch-linux.tar.gz.sha256")
+          done
           gh release create "$RELEASE_TAG" dist/* --verify-tag --draft \
             --title "GhostScope $RELEASE_TAG" \
             --notes-file "docs/releases/$RELEASE_TAG.md"
