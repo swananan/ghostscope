@@ -1,6 +1,12 @@
 # Native ARM64 build with the same glibc 2.31 floor as Ubuntu 20.04.
 FROM debian:bullseye-slim@sha256:29e60bc6b8355ce47307cecadb843f25c9a1ee332ed8458039cc435262677bdc
 
+# Bullseye security packages moved to the signed Debian archive after LTS.
+RUN printf '%s\n' \
+    'deb http://archive.debian.org/debian bullseye main' \
+    'deb http://archive.debian.org/debian-security bullseye-security main' \
+    > /etc/apt/sources.list
+
 ARG LLVM_VERSION=1:22.1.8~++20260613092316+e80beda6e255-1~exp1~20260613092335.86
 RUN set -eux; \
     test "$(dpkg --print-architecture)" = arm64; \
