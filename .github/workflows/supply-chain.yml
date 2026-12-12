@@ -6,6 +6,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '**/Cargo.lock'
       - '**/Cargo.toml'
       - 'deny.toml'
       - '.github/workflows/supply-chain.yml'
@@ -14,6 +15,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - '**/Cargo.lock'
       - '**/Cargo.toml'
       - 'deny.toml'
       - '.github/workflows/supply-chain.yml'
@@ -43,8 +45,11 @@ jobs:
       - name: Install cargo-audit
         run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
 
-      - name: Run cargo audit
-        run: cargo audit --deny warnings
+      - name: Audit all tracked Cargo lockfiles
+        run: |
+          while IFS= read -r -d '' lockfile; do
+            cargo audit --file "$lockfile" --deny warnings
+          done < <(git ls-files -z -- Cargo.lock '**/Cargo.lock')
 
   deny:
     name: Dependency Policy
