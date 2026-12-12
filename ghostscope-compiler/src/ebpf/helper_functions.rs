@@ -17,6 +17,13 @@ use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{BasicMetadataValueEnum, BasicValueEnum, IntValue, PointerValue};
 use inkwell::AddressSpace;
 
+/// Whether a failed read also contributes to the event's execution status.
+#[derive(Clone, Copy)]
+pub(crate) enum ReadFailureScope {
+    Event,
+    Local,
+}
+
 struct ProbeReadResult<'ctx> {
     loaded_i64: IntValue<'ctx>,
     helper_result: IntValue<'ctx>,
@@ -1339,6 +1346,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         address: RuntimeAddress<'ctx>,
         size: MemoryAccessSize,
         name_suffix: &str,
+        scope: ReadFailureScope,
     ) -> Result<(BasicValueEnum<'ctx>, IntValue<'ctx>)> {
         let zero_const = self.context.i64_type().const_zero();
         let ProbeReadResult {
@@ -1347,7 +1355,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             ..
         } = self.probe_read_user_core(address, size, name_suffix)?;
 
-        self.update_any_fail_flag(combined_fail, name_suffix)?;
+        if matches!(scope, ReadFailureScope::Event) {
+            self.update_any_fail_flag(combined_fail, name_suffix)?;
+        }
 
         let zero_bv: BasicValueEnum = zero_const.into();
         let val_bv: BasicValueEnum = loaded_i64.into();

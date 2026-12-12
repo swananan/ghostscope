@@ -129,6 +129,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             RuntimeAddress::available(ra_addr, self.context),
             MemoryAccessSize::U64,
             "bt_ra_read",
+            scratch.read_failure_scope,
         )?;
         let ra_from_memory = ra_from_memory.into_int_value();
         self.store_backtrace_error_code_if(
@@ -531,6 +532,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             RuntimeAddress::available(rbp_addr, self.context),
             MemoryAccessSize::U64,
             "bt_rbp_read",
+            scratch.read_failure_scope,
         )?;
         let rbp_read_succeeded = self
             .builder

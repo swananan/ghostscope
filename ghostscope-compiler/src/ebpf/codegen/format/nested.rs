@@ -1,4 +1,5 @@
 use super::*;
+use crate::ebpf::helper_functions::ReadFailureScope;
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     pub(super) fn emit_complex_format_nested_value(
@@ -581,6 +582,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             address,
             *access_size,
             &format!("nested_variant_{field_index}_discriminant"),
+            ReadFailureScope::Event,
         )?;
         let mut value = value.into_int_value();
         if *signed && access_size.bytes() < std::mem::size_of::<u64>() {
