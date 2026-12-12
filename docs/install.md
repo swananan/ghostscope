@@ -48,7 +48,7 @@ Restart the terminal and run `ghostscope --version` to verify.
 
 2. Extract the binary:
 ```bash
-tar -xzf ghostscope-v0.1.7-x86_64-linux.tar.gz
+tar -xzf ghostscope-v0.1.8-x86_64-linux.tar.gz
 ```
 
 3. Make it executable:
