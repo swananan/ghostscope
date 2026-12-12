@@ -82,7 +82,7 @@ cargo build --release
 
 ### Docker 构建（推荐用于 Release）
 
-使用与 CI 相同的固定 Ubuntu 20.04 / LLVM 22 镜像构建并打包：
+在目标架构的主机上构建并打包。CI 在 x86_64 上使用 Ubuntu 20.04，在 AArch64 上使用 Debian 11，两者都使用 LLVM 22.1.8 和 glibc 2.31。
 
 ```bash
 bash scripts/release/build.sh
@@ -93,10 +93,11 @@ python3 scripts/release/smoke_install.py target/dist/*.tar.gz
 构建产物位于 `target/release-build`，发布包和 SHA-256 校验文件位于
 `target/dist`，不会清理已有 debug 构建。
 
-打包时检查二进制版本、x86_64 ELF 格式、glibc 2.31 版本上限，以及是否直接依赖
-共享 LLVM/libffi。CI 还会在特权 Ubuntu 20.04 容器中运行发布包安装、CLI
-和真实 DWARF 参数追踪 smoke 测试。这使用 runner 的内核验证用户态兼容性，
-不代表已验证所有支持的内核版本。
+打包时检查二进制版本、ELF 架构是否与主机一致、glibc 2.31 版本上限，以及是否直接依赖
+共享 LLVM/libffi。安装测试会校验 SHA-256，并验证手动解压和脚本安装。
+CI 在特权 Ubuntu 20.04 容器中分别通过直接追踪和预编译 bundle 追踪同一组
+函数参数和全局变量。测试使用 runner 的内核验证用户态兼容性，运行 bundle
+要求该内核支持进程级 multi-uprobe 和 `bpf_get_ns_current_pid_tgid`。
 
 发版前更新工作区版本、内部依赖版本、`Cargo.lock`、README 徽章和安装示例，
 编写 `docs/releases/v<版本>.md`，等待候选提交的 CI、供应链和相关 e2e 检查通过。
@@ -104,7 +105,8 @@ python3 scripts/release/smoke_install.py target/dist/*.tar.gz
 工作流会拒绝版本不一致的 tag，并创建包含发布说明和资产的 **Draft Release**；
 人工检查后再发布。手动触发工作流只生成 artifact，不创建 Release。
 
-归档包含二进制、中英文配置模板、README 和项目许可证。
+归档中的二进制、中英文配置模板、README 和项目许可证都位于
+`ghostscope-v<版本>-<架构>-linux/` 目录下，架构为 `x86_64` 或 `aarch64`。
 安装 smoke 测试使用本地归档替代 GitHub 下载，正式发布后仍需验证公开资产下载。
 安装器会保留已有用户配置。
 
@@ -148,7 +150,7 @@ python3 scripts/release/smoke_install.py target/dist/*.tar.gz
 
 | 不变量 | 受影响时的最低证据要求 |
 |---|---|
-| `SCOPE-1` | 构建/发布目标仍是 Linux x86_64，并覆盖安装器和不支持目标 ELF 的拒绝路径 |
+| `SCOPE-1` | 构建和发布支持 Linux x86_64 和 AArch64，并覆盖安装器和不支持目标 ELF 的拒绝路径 |
 | `SAFE-1` | 审查新增的 helper/操作，并为新的 eBPF 行为提供经过 verifier 的加载测试 |
 | `IDENT-1` | 正向目标归因，以及错误 PID/模块/namespace 的负向场景 |
 | `SEM-1` | 在已知 PC 上使用具有精确源码级值 oracle 的 fixture，并覆盖相关优化或模块变体 |

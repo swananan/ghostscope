@@ -8,16 +8,15 @@
     - uprobe support (CONFIG_UPROBE_EVENTS=y) - introduced in Linux 3.5
     - BPF_MAP_TYPE_PERF_EVENT_ARRAY - introduced in Linux 4.3
     - Stable eBPF for tracing - recommended Linux 4.4+
-- **Architecture**: x86_64 (AMD64) only currently
+- **Architecture**: x86_64 (AMD64) or aarch64 (ARM64)
 - **Prebuilt binary runtime**: glibc 2.31 or newer, libstdc++, zlib, and zstd
   (Debian/Ubuntu packages: `libstdc++6 zlib1g libzstd1`). Rust and LLVM are not
   required to run the prebuilt binary.
 
-The installer rejects non-Linux hosts, non-x86_64 hosts, and unsupported
-`--arch` values. The runtime also rejects target executables and shared objects
-that are not 64-bit little-endian ELF files matching the runtime architecture.
-Experimental ARM64 source builds are described in [limitations](limitations.md);
-this installer still distributes x86_64 releases only.
+The installer detects the host architecture. It accepts `amd64` and `arm64` as
+aliases for `x86_64` and `aarch64` and rejects cross-architecture installation.
+Tracing requires a 64-bit little-endian ELF file matching the runtime architecture.
+See [limitations](limitations.md) for details.
 
 ## Installation
 
@@ -44,25 +43,22 @@ Restart the terminal and run `ghostscope --version` to verify.
 
 ### Download from GitHub Releases
 
-1. Download the latest release from [GitHub Releases](https://github.com/swananan/ghostscope/releases)
+1. Download the Linux archive matching `uname -m` and its `.sha256` file from [GitHub Releases](https://github.com/swananan/ghostscope/releases).
 
-2. Extract the binary:
+2. Verify the checksum and extract the archive into its versioned directory.
+
 ```bash
-tar -xzf ghostscope-v0.1.8-x86_64-linux.tar.gz
+package="ghostscope-v0.1.8-$(uname -m)-linux"
+sha256sum -c "$package.tar.gz.sha256"
+tar -xzf "$package.tar.gz"
+cd "$package"
+./ghostscope --version
 ```
 
-3. Make it executable:
-```bash
-chmod +x ghostscope
-```
+3. Optionally install the binary system-wide.
 
-4. Move to system path (optional):
 ```bash
-sudo mv ghostscope /usr/local/bin/
-```
-
-5. Verify installation:
-```bash
+sudo install -m 755 ghostscope /usr/local/bin/ghostscope
 ghostscope --version
 ```
 

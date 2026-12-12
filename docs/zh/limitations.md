@@ -16,7 +16,7 @@ uprobe 和 GDB 都会在目标进程中安装基于断点的探测机制，同�
 GhostScope 的脚本和编译器能力面只用于观测，不提供主动修改应用可见状态、变量值或控制流的操作。但这不代表目标完全不受影响：uprobe 会安装 trap 点，每次命中都会让目标线程同步承担 uprobe 和 eBPF 执行。
 
 ### 4. 平台与架构支持
-官方构建仍面向 **Linux x86_64 (AMD64)**。Linux AArch64 源码构建处于实验阶段，支持 DWARF `bt`/`backtrace` 和主可执行文件的静态 TLS。两种架构均运行完整标准 e2e；共享库/动态 TLS 仍不支持。安装器和发布产物仍仅支持 x86_64。trace setup 要求目标为与运行时架构一致的 64 位小端 ELF，拒绝跨架构 tracing。
+官方发布包支持 **Linux x86_64 (AMD64) 和 AArch64 (ARM64)**。ARM64 支持 DWARF `bt`/`backtrace` 和主可执行文件的静态 TLS。两种架构均运行完整标准 e2e；共享库/动态 TLS 仍不支持。trace setup 要求目标为与运行时架构一致的 64 位小端 ELF，拒绝跨架构 tracing。
 
 ## 软性限制
 

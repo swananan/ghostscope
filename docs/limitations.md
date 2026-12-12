@@ -19,7 +19,7 @@ Both uprobes and GDB install breakpoint-based instrumentation in the target proc
 GhostScope's script and compiler surface is observational: it does not provide operations that intentionally modify application-visible state, variable values, or control flow. This does not mean the target is untouched. Uprobes install trap points, and each hit synchronously adds uprobe and eBPF execution to the target thread.
 
 ### 4. Platform and Architecture Support
-Official builds currently target **Linux x86_64 (AMD64)**. Linux AArch64 source builds are experimental and support DWARF `bt`/`backtrace` and executable static TLS. Both architectures run the full standard e2e suite; shared-library/dynamic TLS remains unsupported. The installer and release artifacts remain x86_64-only. Trace setup requires a 64-bit little-endian ELF matching the runtime architecture; cross-architecture tracing is rejected.
+Official builds target **Linux x86_64 (AMD64) and AArch64 (ARM64)**. ARM64 builds support DWARF `bt`/`backtrace` and executable static TLS. Both architectures run the full standard e2e suite; shared-library/dynamic TLS remains unsupported. Trace setup requires a 64-bit little-endian ELF matching the runtime architecture; cross-architecture tracing is rejected.
 
 ## Soft Limitations
 
