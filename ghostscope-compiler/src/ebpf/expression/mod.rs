@@ -285,12 +285,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
             },
             Expr::BinaryOp { left, op, right } => {
+                let (left, right) = self.bind_cpp_operands(left, op, right)?;
                 let binary_plan = self.plan_binary_expr(left, op, right)?;
                 if let BinaryEmitKind::StringComparison(string_plan) = &binary_plan.emit_kind {
                     let other = if string_plan.literal_on_left {
-                        right.as_ref()
+                        right
                     } else {
-                        left.as_ref()
+                        left
                     };
                     return self.compile_string_comparison(
                         other,

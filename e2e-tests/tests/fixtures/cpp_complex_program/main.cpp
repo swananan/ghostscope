@@ -96,6 +96,26 @@ int h = 5;
 int h264 = 7;
 }
 
+int shared_value = 42;
+namespace ns1 {
+int shared_value = 64;
+enum class State : unsigned { Idle, Ready = 12 };
+enum class Other : unsigned { Ready = 12 };
+Other other = Other::Ready;
+struct Worker {
+    int value;
+    State state;
+    static constexpr int limit = 19;
+    __attribute__((noinline)) int handle(const Point& ref, int&& number,
+                                          Point*& ptr, const Point* original) const {
+        int shared_value = 99;
+        volatile int result = value + ref.x + number + ptr->y + original->x + shared_value;
+        return result;
+    }
+    __attribute__((noinline)) static int no_receiver(int v) { return v + 3; }
+};
+}
+
 static void touch_globals() {
     g_counter += 1;
     s_internal += 2;
@@ -103,6 +123,9 @@ static void touch_globals() {
 }
 
 int main() {
+    ns1::Worker worker{123, ns1::State::Ready};
+    ns1::Point point{37, 41};
+    ns1::Point* ptr = &point;
     ns1::Foo f;
     ns1::Derived derived;
     derived.inherited = 222;
@@ -114,6 +137,8 @@ int main() {
     ambiguous.RightBase::code = 23;
     int acc = 0;
     for (int i = 0; i < 50000; ++i) {
+        acc += worker.handle(point, 17, ptr, &point);
+        acc += ns1::Worker::no_receiver(i);
         acc += f.bar(i);
         acc += ns1::add(i, i+1);
         acc += ns1::add(1.5, 2.5);

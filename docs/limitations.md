@@ -42,7 +42,12 @@ current type list, formatting behavior, and nesting boundary.
 **C++** member access requires a unique path with static offsets in DWARF.
 Qualify ambiguous fields with a base name such as `p->Left::id`. Virtual base
 offsets, overloaded operators and standard-library semantic views remain
-unsupported.
+unsupported. Qualified names require an exact path. Lookup does not expand
+`using` directives or templates. References require a recoverable 64-bit
+object address. GCC can split an object into scalars and emit only
+`DW_OP_GNU_parameter_ref`, leaving the receiver or reference address unavailable.
+With GCC 13.3, the [example](scripting.md#c-names-objects-and-references)
+reproduces this at `-g -O2` and compiles with `-g -O2 -fno-ipa-sra`.
 
 For interpreted languages (Lua, Python, Ruby, etc.), only the interpreter
 itself can be traced because interpreters are typically implemented in compiled

@@ -159,7 +159,7 @@ GhostScope's script syntax is source-language agnostic, but real-world support d
 | Source language | Support level | What to expect |
 | --- | --- | --- |
 | C | Best | This is the primary target. Plain locals, globals, x86_64 executable static thread-local variables, pointers, arrays, structs, enums, and C strings map most directly to the current DWARF readers and script operators. |
-| C++ | Partial | Function and global lookup support automatic demangling. Native pointer access with `->`, non-virtual inheritance and explicit base qualification use the target's DWARF. |
+| C++ | Partial | Function and global lookup support automatic demangling. The target's DWARF supports native pointer access, non-virtual bases, qualified names, scoped enums, references, `this` and `nullptr` comparisons. |
 | Rust | Targeted | See [Rust value details](#rust-value-presentation). |
 
 Practical guidance:
@@ -457,6 +457,26 @@ Tips:
 - `ptr.field` still auto-dereferences pointers when safe. `ptr->field` requires a native pointer and dereferences it once. Printing a pointer shows its address. Use `*ptr` to print its pointee.
 - In C++, a direct member hides inherited members of the same name. Select a non-virtual base with `obj.Base::field`, `ptr->Base::field` or `ptr->ns::Base::field`. If two bases declare `id`, use `print "{} {}", p->Left::id, p->Right::id;`. Ambiguous subobjects fail compilation. Virtual base offsets and overloaded `operator->` are unsupported. Bitfields can be read but have no separate address.
 - Array access: supported for arrays such as `arr[index]`, chain-tail `a.b.c[index]`, and array elements followed by member access such as `arr[index].field` or `a.b[index].c`, where `index` can be an integer literal or an integer expression such as `i + 1`. Address-of forms like `&arr[i]` and `&a.b.c[i]` can be printed as pointers, used as memory-format inputs (`{:x.N}`/`{:s.N}`), or passed to `memcmp`. Multi-dimensional arrays support mixed literal/expression indices (`matrix[i][2]`, `cube[i][j][k]`), member access (`obj.cells[i][j].field`), and address-of (`&matrix[i][j]`). Partial indexing (`matrix[i]`) prints a row; pointers to rows use the row size as their stride. Layout must be contiguous and row-major with zero-based bounds and known inner extents. Runtime-sized inner dimensions, explicit DWARF strides, and column-major layouts are unsupported. As with one-dimensional indexing, indices are not bounds-checked; keep them within the target array.
+
+#### C++ names, objects and references
+
+This example probes `Worker::handle` in the [C++ fixture](../e2e-tests/tests/fixtures/cpp_complex_program/main.cpp). The first print reads the local (99), global (42) and namespace variable (64). The next reads a static member (7) and a class constant (19).
+
+```ghostscope
+trace main.cpp:112 {
+    print "{} {} {}", shared_value, ::shared_value, ns1::shared_value;
+    print "{} {}", ns1::Foo::s_val, ns1::Worker::limit;
+    if this != nullptr && this->state == ns1::State::Ready {
+        print "{} {} {}", ref.x, number, ptr->y;
+        print &ref == original;
+    }
+}
+```
+
+- In a C++ scope, `::g`, `ns::g` and `ns::Foo::s_val` select exact paths in the probed module. A failed lookup never falls back to a leaf name or another module.
+- Access fields explicitly with `this->field` or `this.field`. Static methods have no receiver. **Compatibility change** — C++ probes use the innermost function's DWARF object parameter. If that parameter is missing or unavailable, access fails. Scripts that relied on the previous fallback to an outer `this` should probe the outer method outside the inlined call.
+- Reading `T&` or a bound `T&&` reads the object. `&ref` yields its address. Here `ptr` has type `Point*&`, so `ptr->y` selects the pointed-to object's member.
+- Scoped enumerators such as `ns::State::Ready` have no address. Direct comparisons require the same scoped enum type on both sides. Use `nullptr` only in `==` or `!=` comparisons with a pointer. A script variable named `nullptr` takes precedence.
 
 #### Explicit Casts
 

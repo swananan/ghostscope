@@ -108,6 +108,78 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
     }
 
+    /// Preserve script bindings and perform contextual conversions before the
+    /// generic integer planner can erase the C++ operand identities.
+    pub(super) fn bind_cpp_operands<'a>(
+        &mut self,
+        left: &'a Expr,
+        op: &BinaryOp,
+        right: &'a Expr,
+    ) -> Result<(&'a Expr, &'a Expr)> {
+        use crate::sema::cpp::{bind_comparison, Operand};
+        use ghostscope_dwarf::{strip_type_aliases, TypeInfo};
+        if !matches!(
+            op,
+            BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::LessThan
+                | BinaryOp::LessEqual
+                | BinaryOp::GreaterThan
+                | BinaryOp::GreaterEqual
+        ) {
+            return Ok((left, right));
+        }
+        let (Some(analyzer), Some(context)) = (
+            self.process_analyzer,
+            self.current_compile_time_context.as_ref(),
+        ) else {
+            return Ok((left, right));
+        };
+        let address = ghostscope_dwarf::ModuleAddress::new(
+            context.module_path.clone().into(),
+            context.pc_address,
+        );
+        if !analyzer
+            .resolve_pc(&address)
+            .and_then(|ctx| analyzer.is_cpp_scope(&ctx))
+            .map_err(|e| CodeGenError::DwarfError(e.to_string()))?
+        {
+            return Ok((left, right));
+        }
+        let mut classify = |expr: &Expr| -> Result<Operand> {
+            let layout = match expr {
+                Expr::Variable(name) if self.alias_variable_exists(name) => {
+                    return Ok(Operand::Pointer)
+                }
+                Expr::Variable(name) if self.variable_exists(name) => return Ok(Operand::Other),
+                Expr::Variable(name) if name == "nullptr" => return Ok(Operand::Nullptr),
+                Expr::AddressOf(_) => return Ok(Operand::Pointer),
+                Expr::Cast { target_type, .. } => {
+                    let ty = self.resolve_cast_target(target_type)?;
+                    Some((ty.summary, ty.identity.layout_dwarf_id()))
+                }
+                _ => self.query_access_layout(expr)?,
+            };
+            let Some((ty, id)) = layout else {
+                return Ok(Operand::Other);
+            };
+            match strip_type_aliases(&ty) {
+                TypeInfo::PointerType { .. } => Ok(Operand::Pointer),
+                TypeInfo::ScopedEnumType { .. } => {
+                    let missing = || CodeGenError::TypeError("missing scoped enum identity".into());
+                    let id = analyzer
+                        .cpp_enum_identity(id.ok_or_else(missing)?)
+                        .map_err(|e| CodeGenError::DwarfError(e.to_string()))?
+                        .ok_or_else(missing)?;
+                    Ok(Operand::ScopedEnum(id))
+                }
+                _ => Ok(Operand::Other),
+            }
+        };
+        bind_comparison(left, op, right, classify(left)?, classify(right)?)
+            .map_err(CodeGenError::TypeError)
+    }
+
     pub(super) fn plan_binary_expr(
         &mut self,
         left: &Expr,

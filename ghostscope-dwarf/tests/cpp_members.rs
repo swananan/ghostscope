@@ -61,3 +61,83 @@ int main() { return record.x + record.a::Base::x + record.b::Base::x + v.own + v
         .to_string()
         .contains("virtual base"));
 }
+
+#[tokio::test]
+async fn qualified_names_are_module_local_and_scoped_constants_keep_their_type() {
+    use ghostscope_dwarf::VariableLocation;
+    let dir = tempfile::tempdir().unwrap();
+    let build = |name: &str, code: &str| {
+        let path = dir.path().join(name);
+        let source = path.with_extension("cc");
+        std::fs::write(&source, code).unwrap();
+        let output =
+            std::process::Command::new(std::env::var_os("CXX").unwrap_or_else(|| "c++".into()))
+                .args(["-g", "-O0", "-std=c++17"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&path)
+                .output()
+                .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        path
+    };
+    let first = build(
+        "primary",
+        r#"
+int value=1;
+namespace a {
+  int value=2;
+  struct Config { static int value; static constexpr int count=19; };
+  int Config::value=7;
+  enum class State : signed char { Low=-1, High=1 };
+  State state=State::Low;
+}
+namespace b { enum class State : signed char { Low=-1 }; State state=State::Low; }
+int main() { static int hidden=3; int value=hidden; return value+a::Config::count; }
+"#,
+    );
+    let second = build(
+        "other",
+        r#"
+namespace a { int value=5; int foreign=6; }
+int main() {return a::value+a::foreign;}
+"#,
+    );
+    let mut analyzer = DwarfAnalyzer::from_exec_path(&first).await.unwrap();
+    analyzer
+        .add_exec_module_with_config(second, &[], false, None)
+        .await
+        .unwrap();
+    let address = analyzer
+        .lookup_function_addresses("main")
+        .into_iter()
+        .find(|p| p.module_path == first)
+        .unwrap();
+    let pc = analyzer.resolve_pc(&address).unwrap();
+    let read =
+        |name: &str| analyzer.plan_cpp_qualified_access(&pc, name, &VariableAccessPath::default());
+    let global = read("::value").unwrap();
+    let namespaced = read("a::value").unwrap();
+    let member = read("::a::Config::value").unwrap();
+    assert_eq!(namespaced.module_path.as_ref(), Some(&first));
+    assert_ne!(global.location, namespaced.location);
+    assert_ne!(global.location, member.location);
+    assert_ne!(namespaced.location, member.location);
+    for invalid in [
+        "a::foreign",
+        "::hidden",
+        "bad::value",
+        "a::State::Missing",
+        "::State::Low",
+    ] {
+        assert!(read(invalid).is_err(), "{invalid}");
+    }
+    let low = read("a::State::Low").unwrap();
+    assert_eq!(low.location, VariableLocation::ImplicitValue(vec![255]));
+    assert_ne!(low.type_id, read("b::State::Low").unwrap().type_id);
+    assert_eq!(low.type_id, read("a::state").unwrap().type_id);
+    assert_eq!(
+        read("a::Config::count").unwrap().location,
+        VariableLocation::ImplicitValue(19i32.to_le_bytes().to_vec())
+    );
+}
