@@ -20,7 +20,7 @@ fn debug_info_offset(cu: CuId) -> gimli::DebugInfoOffset {
     gimli::DebugInfoOffset(cu.0 as usize)
 }
 
-fn type_loc(type_id: TypeId) -> Result<TypeLoc> {
+pub(super) fn type_loc(type_id: TypeId) -> Result<TypeLoc> {
     if type_id.cu != type_id.die.cu || type_id.module != type_id.die.module {
         return Err(anyhow::anyhow!("inconsistent TypeId identity: {type_id:?}"));
     }
@@ -44,6 +44,14 @@ fn type_id_from_loc(module: ModuleId, loc: TypeLoc) -> TypeId {
 fn qualified_type_name_from_dwarf(
     dwarf: &gimli::Dwarf<crate::binary::DwarfReader>,
     loc: TypeLoc,
+) -> Result<Option<String>> {
+    qualified_name_from_dwarf(dwarf, loc, false)
+}
+
+pub(super) fn qualified_name_from_dwarf(
+    dwarf: &gimli::Dwarf<crate::binary::DwarfReader>,
+    loc: TypeLoc,
+    global_only: bool,
 ) -> Result<Option<String>> {
     let unit = loc.unit(dwarf)?;
     let mut namespaces = Vec::<(isize, String)>::new();
@@ -78,7 +86,19 @@ fn qualified_type_name_from_dwarf(
         ) {
             if let Some(name) = resolve_name_with_origins(dwarf, &unit, entry)? {
                 namespaces.push((entry.depth(), name));
+            } else if global_only {
+                namespaces.push((entry.depth(), "<anonymous>".into()));
             }
+        } else if global_only
+            && matches!(
+                entry.tag(),
+                gimli::DW_TAG_subprogram
+                    | gimli::DW_TAG_lexical_block
+                    | gimli::DW_TAG_inlined_subroutine
+            )
+        {
+            // Static locals have storage but are never namespace members.
+            namespaces.push((entry.depth(), "<local>".into()));
         }
     }
 
@@ -146,7 +166,7 @@ fn type_metadata_from_dwarf(
 
 // A module can materialize the defining CU on demand. Pure DWARF fixtures use
 // an already populated index through the same normalization path.
-trait AggregateDefinitionResolver {
+pub(super) trait AggregateDefinitionResolver {
     fn complete_declaration(
         &self,
         dwarf: &gimli::Dwarf<crate::binary::DwarfReader>,
@@ -179,7 +199,7 @@ impl AggregateDefinitionResolver for LoadedObjfile {
     }
 }
 
-fn normalize_type_loc(
+pub(super) fn normalize_type_loc(
     dwarf: &gimli::Dwarf<crate::binary::DwarfReader>,
     type_resolver: &impl AggregateDefinitionResolver,
     loc: TypeLoc,

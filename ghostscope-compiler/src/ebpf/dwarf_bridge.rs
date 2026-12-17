@@ -1476,6 +1476,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         &mut self,
         expr: &crate::script::Expr,
     ) -> Result<Option<ghostscope_dwarf::TypeInfo>> {
+        Ok(self.query_access_layout(expr)?.map(|(summary, _)| summary))
+    }
+
+    pub(in crate::ebpf) fn query_access_layout(
+        &mut self,
+        expr: &crate::script::Expr,
+    ) -> Result<Option<(ghostscope_dwarf::TypeInfo, Option<ghostscope_dwarf::TypeId>)>> {
         let expanded = self.expand_dwarf_aliases(expr)?;
         let Some(access) =
             crate::sema::Access::from_expr(&expanded).map_err(CodeGenError::TypeError)?
@@ -1486,13 +1493,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             return Ok(None);
         }
         if access.is_dynamic() {
-            return Ok(self
-                .bind_dynamic_access(access)?
-                .map(|bound| bound.result.summary));
+            return Ok(self.bind_dynamic_access(access)?.map(|bound| {
+                (
+                    bound.result.summary,
+                    bound.result.identity.layout_dwarf_id(),
+                )
+            }));
         }
         Ok(self
             .bind_access_prefix(&access)?
-            .and_then(|plan| plan.dwarf_type))
+            .and_then(|plan| plan.dwarf_type.map(|ty| (ty, plan.type_id))))
     }
 
     /// Query DWARF for complex expression (supports member access, array access, etc.)

@@ -257,7 +257,7 @@ impl DetailedParser {
         Some(members)
     }
 
-    fn discriminant_is_unsigned(type_info: &TypeInfo) -> bool {
+    pub(crate) fn discriminant_is_unsigned(type_info: &TypeInfo) -> bool {
         match type_info {
             TypeInfo::BaseType { encoding, .. } => {
                 *encoding == gimli::constants::DW_ATE_unsigned.0 as u16
@@ -281,7 +281,7 @@ impl DetailedParser {
         }
     }
 
-    fn parse_discriminant_attribute<R: gimli::Reader>(
+    pub(crate) fn parse_discriminant_attribute<R: gimli::Reader>(
         attribute: &gimli::Attribute<R>,
         unsigned: bool,
         byte_size: u64,
@@ -583,7 +583,10 @@ impl DetailedParser {
                         underlying_type: Box::new(underlying),
                     });
                 }
-                DW_TAG_POINTER_TYPE => {
+                // The expression planner distinguishes reference storage by its exact DIE.
+                DW_TAG_POINTER_TYPE
+                | gimli::DW_TAG_reference_type
+                | gimli::DW_TAG_rvalue_reference_type => {
                     let mut byte_size: u64 = 8;
                     // Default to unknown pointee until we find a concrete base/aggregate
                     let mut target: TypeInfo = TypeInfo::UnknownType {
@@ -1339,6 +1342,15 @@ impl DetailedParser {
 
         // Handle wrapper/indirection DIEs by following their DW_AT_type
         match type_entry.tag() {
+            gimli::DW_TAG_reference_type | gimli::DW_TAG_rvalue_reference_type => {
+                let target = Self::resolve_type_name_rec(type_entry, unit, dwarf, visited)?;
+                let suffix = if type_entry.tag() == gimli::DW_TAG_reference_type {
+                    "&"
+                } else {
+                    "&&"
+                };
+                Ok(format!("{target}{suffix}"))
+            }
             gimli::constants::DW_TAG_pointer_type => {
                 let pointee = Self::resolve_type_name_rec(type_entry, unit, dwarf, visited)?;
                 Ok(format!("{pointee}*"))

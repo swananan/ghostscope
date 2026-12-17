@@ -469,3 +469,73 @@ async fn test_cpp_invalid_member_selectors() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn test_cpp_names_and_references() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    let script = format!(
+        r#"trace {}:112 {{
+    print "SCOPE:{{}}:{{}}:{{}}:{{}}", shared_value, ::shared_value, ns1::shared_value, ::ns1::Foo::s_val;
+    print "OBJECT:{{}}:{{}}:{{}}:{{}}", this->value, ref.x, number, ptr->y;
+    if &ref == original && ptr == &ref {{ print "REF_OK"; }}
+    if this.state == ns1::State::Ready && ns1::Worker::limit == 19 {{ print "ENUM_OK"; }}
+    if nullptr != this && original != nullptr {{ print "PTR_OK"; }}
+    let nullptr = 61;
+    if nullptr == 61 {{ print "SHADOW_OK"; }}
+}}"#,
+        source.display()
+    );
+    let target = spawn_cpp_complex_program().await?;
+    let result = run_ghostscope_with_script_for_target(&script, 4, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for marker in [
+        "SCOPE:99:42:64:7",
+        "OBJECT:123:37:17:41",
+        "REF_OK",
+        "ENUM_OK",
+        "PTR_OK",
+        "SHADOW_OK",
+    ] {
+        assert!(
+            stdout.contains(marker),
+            "missing {marker}: {stdout} {stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_names_reject_invalid_bindings() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    for (line, expr, expected) in [
+        (112, "bad::Foo::s_val", "Unknown qualified C++ name"),
+        (112, "::s_val", "Unknown qualified C++ name"),
+        (112, "::ref", "Unknown qualified C++ name"),
+        (112, "ns1::State::Missing", "Unknown qualified C++ name"),
+        (112, "this->state == ns1::Other::Ready", "same enum type"),
+        (112, "this->state == 12", "same enum type"),
+        (112, "number == nullptr", "with a pointer"),
+        (112, "original < nullptr", "with a pointer"),
+        (115, "this->value", "no C++ object parameter"),
+    ] {
+        let script = format!("trace {}:{line} {{ print {expr}; }}", source.display());
+        let error = match compile_cpp_complex_script(&script).await {
+            Ok(result) => {
+                assert!(
+                    result.uprobe_configs.is_empty(),
+                    "unexpected success: {expr}"
+                );
+                format!("{:?}", result.failed_targets)
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(expected), "{expr}: {error}");
+    }
+    Ok(())
+}

@@ -100,7 +100,7 @@ factor = {
     special_var |
     pointer_deref |
     address_of |
-    identifier |
+    value_name |
     "(" ~ expr ~ ")"
 }
 
@@ -114,15 +114,18 @@ cast_call = { "cast" ~ "(" ~ expr ~ "," ~ string ~ ")" }
 
 special_var = @{ "$" ~ (ASCII_ALPHANUMERIC | "_")+ }
 
+// Only expression roots may select the global namespace.
+value_name = { "::"? ~ identifier ~ ("::" ~ identifier)* }
+
 // Complex variable access patterns
 postfix_access = { postfix_base ~ postfix_suffix+ }
-postfix_base = { cast_call | special_var | identifier | "(" ~ expr ~ ")" }
+postfix_base = { cast_call | special_var | value_name | "(" ~ expr ~ ")" }
 postfix_suffix = { member_suffix | index_suffix }
 member_suffix = { "." ~ tuple_index | member_op ~ identifier ~ ("::" ~ identifier)* }
 member_op = { "->" | "." }
 index_suffix = { "[" ~ expr ~ "]" }
 
-unary_target = _{ postfix_access | "(" ~ expr ~ ")" | cast_call | pointer_deref | address_of | special_var | identifier }
+unary_target = _{ postfix_access | "(" ~ expr ~ ")" | cast_call | pointer_deref | address_of | special_var | value_name }
 pointer_deref = { "*" ~ unary_target }
 address_of = { "&" ~ unary_target }
 

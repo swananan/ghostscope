@@ -1,4 +1,6 @@
 //! Expression access planning independent of LLVM and target code generation.
+pub(crate) mod cpp;
+
 use crate::script::{Expr, MemberOp, MemberSelector};
 use ghostscope_dwarf::{
     strip_type_aliases, DwarfAnalyzer, MemberBase, ModuleAddress, ResolvedType, TypeInfo,
@@ -253,6 +255,11 @@ impl Access {
         address: &ModuleAddress,
     ) -> ghostscope_dwarf::Result<Option<VariableReadPlan>> {
         let context = analyzer.resolve_pc(address)?;
+        if self.root.contains("::") {
+            return analyzer
+                .plan_cpp_qualified_access(&context, &self.root, &self.prefix)
+                .map(Some);
+        }
         if let Some(plan) =
             analyzer.plan_variable_access_by_name(&context, &self.root, &self.prefix)?
         {
@@ -315,6 +322,19 @@ impl Access {
                     };
                     steps.push(BoundStep::Offset(offset));
                     current = projected.resolved_type;
+                    if matches!(
+                        strip_type_aliases(&current.summary),
+                        TypeInfo::PointerType { .. }
+                    ) {
+                        if let Some(id) = current.identity.layout_dwarf_id() {
+                            if let Some(target) =
+                                analyzer.cpp_referent(id).map_err(|e| e.to_string())?
+                            {
+                                steps.push(BoundStep::LoadPointer(current.summary));
+                                current = target;
+                            }
+                        }
+                    }
                 }
             }
         }

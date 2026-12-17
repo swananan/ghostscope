@@ -669,7 +669,10 @@ fn parse_qualified_trace_targets_rejects_malformed_paths_and_variable_names() {
         "trace ns:: probe {}",
         "trace \"\" {}",
         "trace main { let ns::value = 1; }",
-        "trace main { print ns::value; }",
+        "trace main { print ns:::value; }",
+        "trace main { print ::; }",
+        "trace main { print ns::; }",
+        "trace main { print ::ns::123; }",
     ] {
         assert!(parse(script).is_err(), "unexpectedly accepted {script}");
     }
@@ -1402,6 +1405,26 @@ fn parse_unknown_keyword_after_trace_path_with_double_slash() {
         }
         other => panic!("expected friendly SyntaxError after trace path, got {other:?}"),
     }
+}
+
+#[test]
+fn parse_cpp_value_roots_keeps_global_scope_and_postfix_order() {
+    let program=parse("trace main { print &::ns :: Foo::items[i].x; print *::ptr; if ns::State::Ready == state {} }").unwrap();
+    let Statement::TracePoint { body, .. } = &program.statements[0] else {
+        panic!()
+    };
+    let Statement::Print(PrintStatement::ComplexVariable(Expr::AddressOf(addr))) = &body[0] else {
+        panic!()
+    };
+    let Expr::MemberAccess(array, _) = addr.as_ref() else {
+        panic!()
+    };
+    assert!(
+        matches!(array.as_ref(), Expr::ArrayAccess(base,_) if matches!(base.as_ref(), Expr::Variable(name) if name=="::ns::Foo::items"))
+    );
+    assert!(
+        matches!(&body[1], Statement::Print(PrintStatement::ComplexVariable(Expr::PointerDeref(base))) if matches!(base.as_ref(),Expr::Variable(name) if name=="::ptr"))
+    );
 }
 
 #[test]

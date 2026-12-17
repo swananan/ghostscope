@@ -28,6 +28,7 @@ fn runtime_text_symbol_storage_bytes(symbols: &[RuntimeTextSymbol]) -> usize {
 }
 
 mod cache;
+mod cpp;
 #[cfg(test)]
 mod module_loading_tests;
 mod module_resolution;

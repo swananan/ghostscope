@@ -1,6 +1,8 @@
 # GhostScope 的 C++ 表达式支持方案
 
-本文记录分阶段设计。A1–A3 已有首版实现，后续阶段仍是提案。已支持的语法以[脚本文档](scripting.md)为准。
+本文记录分阶段设计。A1–A3 和 B 已有首版实现，后续阶段仍是提案。已支持的语法以[脚本文档](scripting.md)为准。
+
+B 阶段在 [DWARF 名称查找](../../ghostscope-dwarf/src/objfile/cpp.rs)中验证声明路径，在[探针绑定](../../ghostscope-dwarf/src/analyzer/cpp.rs)中处理接收者、引用和常量。[比较规则](../../ghostscope-compiler/src/sema/cpp.rs)保留枚举身份，校验空指针比较。只支持 DWARF 能证明的 64 位引用存储。路径在 AST 中保留规范化的根名称，限定字段另由 `MemberSelector` 保存。以下架构章节同时描述目标设计和后续工作。
 
 当前实现用 `sema::Access` 将变量访问拆成静态前缀和从第一个动态下标开始的操作序列。纯静态路径直接生成 `VariableReadPlan`，动态路径先生成 `BoundAccess`，再由 LLVM 后端计算运行时地址。类型转换和部分指针算术仍使用原有生成路径。完整表达式类型检查、全节点源码范围和独立绑定缓存尚未迁移。
 
@@ -117,7 +119,7 @@ d                                  VariableReadPlan, AmbiguousDerived*
 
 **对象与引用。** `p.field` 保持 GhostScope 已有的安全自动解引用行为。`p->field` 明确要求一个指向记录类型的原生指针，解引用一次。对 `T**`、对象值或需要用户定义 `operator->` 的类型报错。`this` 在 C++ 方法中由当前作用域的对象参数及其来源链识别，保留指针语义，不能假定固定寄存器。静态方法没有接收者。
 
-[当前实现](../../ghostscope-dwarf/src/analyzer/plan_pc.rs)有一条例外，内联方法的接收者不可用时可能保留可读的外层 `this`。建议对已确认的 C++ 内联方法收紧规则。当内层接收者已确定且不可用时，报告其状态；禁止因外层同名而改读另一个对象。这个行为变化单独提交评审，配套更新[已有测试](../../ghostscope-dwarf/src/analyzer/tests.rs)和迁移说明。普通同名变量、其他语言和缺少接收者证据的原有规则独立回归。
+[当前实现](../../ghostscope-dwarf/src/analyzer/plan_pc.rs)以最内层 C++ 函数的对象参数为准。接收者缺失或不可用时显式报错，避免误读外层对象。其他语言保留原有名字查找逻辑。见[兼容性测试](../../ghostscope-dwarf/src/analyzer/tests.rs)和[迁移说明](scripting.md#c-名称对象和引用)。
 
 在 DWARF 类型层区分 `T&`、`T&&`、`T*` 与 cv 限定。保留声明类型和表达式所指对象类型。引用的物理位置经过验证后才生成引用解包步骤，禁止按名称猜测或无条件多读一次。对 `T& r`，`print r` 读取对象，`r.x` 访问对象成员，`&r` 取对象地址。对 `T*& r`，`r->x` 先取得被引用的指针再解引用。支持读取已绑定的右值引用，不涉及移动或构造。
 

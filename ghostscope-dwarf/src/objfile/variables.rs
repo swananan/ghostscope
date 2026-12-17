@@ -802,6 +802,37 @@ impl LoadedObjfile {
         Ok((variables, diagnostics))
     }
 
+    /// The innermost function owns the receiver, including when its object
+    /// parameter was optimized away. Do not search enclosing frames by name.
+    pub(crate) fn cpp_receiver(&self, scope: crate::DieRef) -> Result<Option<crate::DieRef>> {
+        let unit = self.unit_in(scope.cu.1, gimli::DebugInfoOffset(scope.cu.0 as usize))?;
+        let mut tree = unit.entries_tree(Some(gimli::UnitOffset(scope.offset as usize)))?;
+        let root = tree.root()?;
+        let function = root.entry().clone();
+        let mut children = root.children();
+        while let Some(child) = children.next()? {
+            let entry = child.entry();
+            if entry.tag() != gimli::DW_TAG_formal_parameter {
+                continue;
+            }
+            let mut origins = DieOrigins::new();
+            collect_die_origins(self.dwarf(), &unit, entry, &mut origins)?;
+            if object_pointer_matches(
+                self.dwarf(),
+                &unit,
+                &function,
+                &origins,
+                &mut DieOrigins::new(),
+            )? {
+                return Ok(Some(crate::DieRef {
+                    offset: entry.offset().0 as u64,
+                    ..scope
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     fn is_inline_receiver(
         &self,
         cu_offset: gimli::DebugInfoOffset,
