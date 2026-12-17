@@ -1,5 +1,7 @@
 //! Resolve a C++ member against concrete subobjects. Never deduplicate paths
 //! by type: two non-virtual bases can have the same DIE and distinct storage.
+pub(crate) mod containers;
+pub(crate) mod object;
 pub(crate) mod value;
 use crate::{Result, TypeId};
 

@@ -5,6 +5,7 @@ mod hash_table;
 mod indirect;
 mod nested;
 mod pieces;
+mod traversal;
 mod validation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,7 +329,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         break;
                     }
                     let expr = &args[ai];
-                    let a = self.compile_print_expr_with_builtin_exprerror(expr, |ctx| {
+                    let a = self.compile_print_expr_with_diagnostics(expr, |ctx| {
                         ctx.resolve_expr_to_arg(expr)
                     })?;
                     complex_args.push(a);

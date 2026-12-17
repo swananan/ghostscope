@@ -320,7 +320,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             }
             PrintStatement::ComplexVariable(expr) => {
                 info!("Processing complex variable: {:?}", expr);
-                let arg = self.compile_print_expr_with_builtin_exprerror(expr, |ctx| {
+                let arg = self.compile_print_expr_with_diagnostics(expr, |ctx| {
                     ctx.resolve_expr_to_arg(expr)
                 })?;
                 let n = self.emit_print_from_arg(arg)?;

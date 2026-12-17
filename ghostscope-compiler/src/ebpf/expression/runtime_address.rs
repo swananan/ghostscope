@@ -97,6 +97,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         {
             return Ok(());
         }
+        if matches!(e,Expr::MemberAccess(_,s) if s.call)
+            && self.query_access_layout(e)?.is_some_and(|(ty, _)| {
+                matches!(
+                    ghostscope_dwarf::strip_type_aliases(&ty),
+                    DwarfType::PointerType { .. }
+                )
+            })
+        {
+            return Ok(());
+        }
         match self.query_dwarf_for_complex_expr(e) {
             Ok(Some(var)) => {
                 let Some(ty) = var.dwarf_type.as_ref() else {
@@ -373,6 +383,29 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
             }
         }
+        if matches!(e,E::MemberAccess(_,s) if s.call) {
+            if let Some(lvalue) = self.dynamic_lvalue_address_and_type(e)? {
+                if matches!(
+                    ghostscope_dwarf::strip_type_aliases(&lvalue.type_info.resolved_type.summary),
+                    DwarfType::PointerType { .. }
+                ) {
+                    if lvalue.type_info.computed {
+                        return Ok(lvalue.address);
+                    }
+                    let status = if self.condition_context_active {
+                        Some(self.get_or_create_cond_error_slot()?)
+                    } else {
+                        None
+                    };
+                    return self.metadata_read(
+                        lvalue.address,
+                        0,
+                        ghostscope_dwarf::MemoryAccessSize::U64,
+                        status,
+                    );
+                }
+            }
+        }
         // Prefer DWARF-based address resolution first so that array/aggregate
         // expressions decay to their base address rather than loading values.
         if let Ok(Some(var)) = self.query_dwarf_for_complex_expr(e) {
@@ -428,6 +461,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
     pub(super) fn address_of_expr(&mut self, inner: &Expr) -> Result<RuntimeAddress<'ctx>> {
         if let Some(lvalue) = self.dynamic_lvalue_address_and_type(inner)? {
+            if lvalue.type_info.computed {
+                return Err(CodeGenError::TypeError(
+                    "cannot take the address of a computed value".into(),
+                ));
+            }
             crate::sema::check_addressable_type(&lvalue.type_info.resolved_type.summary)
                 .map_err(CodeGenError::TypeError)?;
             return Ok(lvalue.address);

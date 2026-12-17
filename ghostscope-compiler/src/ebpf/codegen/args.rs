@@ -83,6 +83,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     ) -> Result<ComplexArg<'ctx>> {
         let cap = self.compile_options.mem_dump_cap as usize;
         let mut diagnostics = plan.diagnostics.clone();
+        let mut plan = plan;
         if plan.nested.is_some() {
             if let Some(value) = compile_nested_value_source(
                 &plan,
@@ -123,14 +124,37 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 "Nested value plan could not be lowered within its capture constraints; using the root adapter"
             );
         }
+        // Plain container payloads share the nested emitter. The sequence
+        // header is separate from the per-argument element byte limit.
+        if matches!(
+            plan.capture,
+            ghostscope_dwarf::ValueCapturePlan::Traversal(_)
+        ) {
+            plan.nested = None;
+            let value = compile_nested_value_source(
+                &plan,
+                cap.saturating_add(ghostscope_protocol::INDIRECT_SEQUENCE_HEADER_SIZE),
+                self.compile_options.value_adapter_max_sequence_elements,
+            )?
+            .ok_or_else(|| CodeGenError::TypeError("container capture cannot fit".into()))?;
+            let arg = ComplexArg {
+                var_name_index: self.trace_context.add_variable_name(display_name)?,
+                type_index: self
+                    .trace_context
+                    .add_type_with_presentation(value.output_type.clone(), plan.presentation)?,
+                access_path: Vec::new(),
+                data_len: value.total_len,
+                source: ComplexArgSource::NestedValue {
+                    descriptor,
+                    value: Box::new(value),
+                },
+            };
+            return Ok(self.diagnosed_arg(arg, diagnostics));
+        }
         let ghostscope_dwarf::ValueReadPlan {
-            root_type: _,
             presentation,
             capture,
-            sequence_element: _,
-            hash_table_fields: _,
-            nested: _,
-            diagnostics: _,
+            ..
         } = plan;
         let mut output_type = dwarf_type;
         let (data_len, source) = match capture {
@@ -219,6 +243,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     },
                 )
             }
+            ghostscope_dwarf::ValueCapturePlan::Traversal(_) => unreachable!("handled above"),
             ghostscope_dwarf::ValueCapturePlan::PointerRange(range) => {
                 let (max_elements, max_len, data_len) = sequence_capture_limits(cap, range.stride)?;
                 (
@@ -755,6 +780,21 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         expr: &crate::script::ast::Expr,
         lvalue: crate::ebpf::expression::DynamicLvalue<'ctx>,
     ) -> Result<ComplexArg<'ctx>> {
+        if lvalue.type_info.computed {
+            return Ok(ComplexArg {
+                var_name_index: self
+                    .trace_context
+                    .add_variable_name(self.expr_to_name(expr))?,
+                type_index: self
+                    .trace_context
+                    .add_type(lvalue.type_info.resolved_type.summary)?,
+                access_path: vec![],
+                data_len: 8,
+                source: ComplexArgSource::ComputedAddress {
+                    address: lvalue.address,
+                },
+            });
+        }
         let ValueReadPlanResolution {
             plan,
             diagnostics,
@@ -1023,6 +1063,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             // 4) AddressOf: return AddressValue (pointer payload will be produced)
             E::AddressOf(inner) => {
                 if let Some(lvalue) = self.dynamic_lvalue_address_and_type(inner)? {
+                    if lvalue.type_info.computed {
+                        return Err(CodeGenError::TypeError(
+                            "cannot take the address of a computed value".into(),
+                        ));
+                    }
                     crate::sema::check_addressable_type(&lvalue.type_info.resolved_type.summary)
                         .map_err(CodeGenError::TypeError)?;
                     let ptr_ty = ghostscope_dwarf::TypeInfo::PointerType {
@@ -1486,23 +1531,25 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
     }
 
-    pub(super) fn expr_contains_builtin(expr: &crate::script::ast::Expr) -> bool {
+    fn print_needs_expr_error(&mut self, expr: &crate::script::ast::Expr) -> Result<bool> {
         use crate::script::ast::Expr as E;
 
-        match expr {
+        Ok(match expr {
             E::BuiltinCall { .. } => true,
             E::UnaryNot(inner)
             | E::UnaryBitNot(inner)
             | E::PointerDeref(inner)
             | E::AddressOf(inner)
             | E::MemberAccess(inner, _)
-            | E::TupleAccess(inner, _) => Self::expr_contains_builtin(inner),
-            E::Cast { expr, .. } => Self::expr_contains_builtin(expr),
+            | E::TupleAccess(inner, _)
+            | E::Cast { expr: inner, .. } => self.print_needs_expr_error(inner)?,
             E::ArrayAccess(base, index) => {
-                Self::expr_contains_builtin(base) || Self::expr_contains_builtin(index)
+                self.print_needs_expr_error(base)? || self.print_needs_expr_error(index)?
             }
-            E::BinaryOp { left, right, .. } => {
-                Self::expr_contains_builtin(left) || Self::expr_contains_builtin(right)
+            E::BinaryOp { left, op, right } => {
+                self.is_object_comparison(left, op, right)?
+                    || self.print_needs_expr_error(left)?
+                    || self.print_needs_expr_error(right)?
             }
             E::Int(_)
             | E::Float(_)
@@ -1510,10 +1557,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             | E::Bool(_)
             | E::Variable(_)
             | E::SpecialVar(_) => false,
-        }
+        })
     }
 
-    pub(super) fn compile_print_expr_with_builtin_exprerror<T, F>(
+    pub(super) fn compile_print_expr_with_diagnostics<T, F>(
         &mut self,
         expr: &crate::script::ast::Expr,
         compile: F,
@@ -1521,7 +1568,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     where
         F: FnOnce(&mut Self) -> Result<T>,
     {
-        if !Self::expr_contains_builtin(expr) {
+        if !self.print_needs_expr_error(expr)? {
             return compile(self);
         }
 

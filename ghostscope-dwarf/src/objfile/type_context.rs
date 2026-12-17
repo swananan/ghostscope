@@ -656,6 +656,15 @@ impl LoadedObjfile {
                 let entry = child.entry();
                 if entry.tag() == gimli::DW_TAG_inheritance {
                     edges.push(entry.offset());
+                } else if wanted.is_some()
+                    && entry.tag() == gimli::DW_TAG_member
+                    && resolve_name_with_origins(dwarf, &unit, entry)?.is_none()
+                    && entry.attr(gimli::DW_AT_data_member_location).is_some()
+                    && entry.attr(gimli::DW_AT_bit_size).is_none()
+                {
+                    // An anonymous union injects its members into this scope.
+                    // Follow the physical subobject only for unqualified lookup.
+                    edges.push(entry.offset());
                 } else if let Some(wanted) = wanted {
                     if matches!(
                         entry.tag(),
@@ -722,7 +731,12 @@ impl LoadedObjfile {
                 let base = normalize_type_loc(dwarf, self, base.in_context(loc.semantic_cu()))?
                     .ok_or_else(|| anyhow::anyhow!("incomplete C++ base type"))?;
                 let base_unit = base.unit(dwarf)?;
-                let name = if qualifier.len() > 1 {
+                let name = if edge.tag() == gimli::DW_TAG_member {
+                    if base_unit.entry(base.die_off)?.tag() != gimli::DW_TAG_union_type {
+                        continue;
+                    }
+                    Some("<anonymous union>".to_string())
+                } else if qualifier.len() > 1 {
                     qualified_type_name_from_dwarf(dwarf, base)?
                 } else {
                     resolve_name_with_origins(dwarf, &base_unit, &base_unit.entry(base.die_off)?)?

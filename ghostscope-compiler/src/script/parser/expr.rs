@@ -827,13 +827,17 @@ fn parse_postfix_access(pair: Pair<Rule>) -> Result<Expr> {
                         } else {
                             MemberOp::Dot
                         };
-                        let mut qualifier: Vec<_> =
-                            parts.map(|part| part.as_str().to_owned()).collect();
+                        let call = parts.clone().any(|part| part.as_rule() == Rule::empty_call);
+                        let mut qualifier: Vec<_> = parts
+                            .filter(|part| part.as_rule() == Rule::identifier)
+                            .map(|part| part.as_str().to_owned())
+                            .collect();
                         let field = qualifier.pop().ok_or(ParseError::InvalidExpression)?;
                         expr = Expr::MemberAccess(
                             Box::new(expr),
                             MemberSelector {
                                 op,
+                                call,
                                 qualifier,
                                 field,
                                 span: Some(span.start()..span.end()),

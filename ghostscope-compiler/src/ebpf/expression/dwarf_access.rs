@@ -67,6 +67,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 | Expr::PointerDeref(_)
         ) {
             if let Some(lvalue) = self.dynamic_lvalue_address_and_type(expr)? {
+                if lvalue.type_info.computed {
+                    return Ok(lvalue.address.value.into());
+                }
                 return self.read_dynamic_address_value(
                     lvalue.address,
                     &lvalue.type_info.resolved_type.summary,
@@ -127,7 +130,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         } else {
             self.variable_read_plan_to_runtime_address(&bound.prefix, pc, status)?
         };
+        let mut computed = false;
         for step in bound.steps {
+            computed = false;
             let offset = match step {
                 BoundStep::LoadPointer(ty) => {
                     let value = self.read_dynamic_address_value(address, &ty)?;
@@ -140,9 +145,61 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     address = address.with_value(loaded.value);
                     continue;
                 }
-                BoundStep::CheckedIndex { index, range } => {
-                    let index = self.compile_element_offset(&index, 0, 1)?;
-                    address = self.checked_element_address(address, range, index, status)?;
+                BoundStep::Traversal { layout, op } => {
+                    use crate::sema::SequenceOp;
+                    let index = match &op {
+                        SequenceOp::Index(i) => Some(self.compile_element_offset(i, 0, 1)?),
+                        _ => None,
+                    };
+                    computed = matches!(op, SequenceOp::Len | SequenceOp::Empty);
+                    address = self.traversal_access(address, layout, op, index, status)?;
+                    continue;
+                }
+                BoundStep::Sequence { layout, op } => {
+                    use crate::sema::SequenceOp;
+                    let index = match &op {
+                        SequenceOp::Index(i) => Some(self.compile_element_offset(i, 0, 1)?),
+                        _ => None,
+                    };
+                    computed = !matches!(op, SequenceOp::Index(_) | SequenceOp::Last);
+                    address = self.sequence_access(address, layout, op, index, status)?;
+                    continue;
+                }
+                BoundStep::Inspect(op) => {
+                    computed = true;
+                    address = self.inspect(address, op, status)?;
+                    continue;
+                }
+                BoundStep::RequirePresent(offset) | BoundStep::RequirePointer(offset) => {
+                    let pointer = matches!(step, BoundStep::RequirePointer(_));
+                    let width = if pointer {
+                        ghostscope_dwarf::MemoryAccessSize::U64
+                    } else {
+                        ghostscope_dwarf::MemoryAccessSize::U8
+                    };
+                    let field = self.metadata_read(address, offset, width, status)?;
+                    let expected = self
+                        .context
+                        .i64_type()
+                        .const_int(u64::from(!pointer), false);
+                    let test = if pointer {
+                        inkwell::IntPredicate::NE
+                    } else {
+                        inkwell::IntPredicate::EQ
+                    };
+                    let present = self
+                        .builder
+                        .build_int_compare(test, field.value, expected, "object_present")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+                    let ready = self
+                        .builder
+                        .build_and(present, field.offsets_found, "object_ok")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+                    address = self.checked_result(
+                        if pointer { field.value } else { address.value },
+                        ready,
+                        status,
+                    )?;
                     continue;
                 }
                 BoundStep::Offset(offset) => self.context.i64_type().const_int(offset, false),
@@ -156,10 +213,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 .map_err(|e| CodeGenError::Builder(e.to_string()))?;
             address = address.with_value(value);
         }
-        Ok(DynamicLvalue {
-            address,
-            type_info: self.dynamic_type_info(bound.result, bound.prefix.module_path),
-        })
+        let mut type_info = self.dynamic_type_info(bound.result, bound.prefix.module_path);
+        type_info.computed = computed;
+        Ok(DynamicLvalue { address, type_info })
     }
 
     pub(in crate::ebpf) fn dynamic_lvalue_address_and_type(

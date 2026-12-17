@@ -11,6 +11,22 @@ pub(crate) enum Layout {
     String,
     View,
     Vector,
+    List,
+    TreeMap,
+    TreeSet,
+    HashMap,
+    HashSet,
+    Deque,
+    Shared,
+    Weak,
+    Unique,
+    Reference,
+    Optional,
+    Pair,
+    Tuple,
+    Variant,
+    Array,
+    Span,
 }
 
 /// Avoid walking the entire compilation unit for ordinary C++ aggregates.
@@ -19,7 +35,29 @@ pub(crate) fn is_candidate(name: &str) -> bool {
     let stem = name.split('<').next().unwrap_or(name);
     matches!(
         stem.rsplit("::").next(),
-        Some("vector" | "basic_string" | "basic_string_view" | "string" | "string_view")
+        Some(
+            "list"
+                | "map"
+                | "set"
+                | "unordered_map"
+                | "unordered_set"
+                | "deque"
+                | "shared_ptr"
+                | "unique_ptr"
+                | "weak_ptr"
+                | "reference_wrapper"
+                | "optional"
+                | "pair"
+                | "tuple"
+                | "variant"
+                | "array"
+                | "span"
+                | "vector"
+                | "basic_string"
+                | "basic_string_view"
+                | "string"
+                | "string_view"
+        )
     )
 }
 
@@ -34,10 +72,28 @@ pub(crate) fn resolve(name: Option<&str>) -> ValueLayoutResolution<Layout> {
         "std::__cxx11::basic_string" => ("libstdc++::string", Layout::String),
         "std::basic_string_view" => ("libstdc++::string_view", Layout::View),
         "std::vector" => ("libstdc++::vector", Layout::Vector),
+        "std::__cxx11::list" => ("libstdc++::list", Layout::List),
+        "std::map" => ("libstdc++::map", Layout::TreeMap),
+        "std::set" => ("libstdc++::set", Layout::TreeSet),
+        "std::unordered_map" => ("libstdc++::unordered_map", Layout::HashMap),
+        "std::unordered_set" => ("libstdc++::unordered_set", Layout::HashSet),
+        "std::deque" => ("libstdc++::deque", Layout::Deque),
+        "std::shared_ptr" => ("libstdc++::shared_ptr", Layout::Shared),
+        "std::weak_ptr" => ("libstdc++::weak_ptr", Layout::Weak),
+        "std::unique_ptr" => ("libstdc++::unique_ptr", Layout::Unique),
+        "std::reference_wrapper" => ("libstdc++::reference_wrapper", Layout::Reference),
+        "std::optional" => ("libstdc++::optional", Layout::Optional),
+        "std::pair" => ("libstdc++::pair", Layout::Pair),
+        "std::tuple" => ("libstdc++::tuple", Layout::Tuple),
+        "std::variant" => ("libstdc++::variant", Layout::Variant),
+        "std::array" => ("libstdc++::array", Layout::Array),
+        "std::span" => ("libstdc++::span", Layout::Span),
         _ => return ValueLayoutResolution::NotApplicable,
     };
     if (layout == Layout::Vector && args.split([',', '>']).next() == Some("bool"))
-        || (layout != Layout::Vector && !args.starts_with("char,") && args != "char>")
+        || (matches!(layout, Layout::String | Layout::View)
+            && !args.starts_with("char,")
+            && args != "char>")
     {
         return ValueLayoutResolution::Rejected {
             adapter,
@@ -63,6 +119,9 @@ pub(crate) fn build(
     path: Option<&Path>,
     layout: Layout,
 ) -> Option<ValueReadPlan> {
+    if !matches!(layout, Layout::String | Layout::View | Layout::Vector) {
+        return super::object::build(ctx, root, path, layout);
+    }
     let size = root.summary.size();
     let id = root.identity.layout_dwarf_id()?;
     let element = ctx.template_type_parameter(id, 0).ok()??;
@@ -139,7 +198,7 @@ pub(crate) fn build(
             field(&["_M_string_length"])?,
         ),
         Layout::View => (pointer(&["_M_str"])?, field(&["_M_len"])?),
-        Layout::Vector => unreachable!(),
+        _ => unreachable!(),
     };
     if offset(&data, size)? == offset(&length, size)?
         || !crate::c_integer_comparison_type(&length.resolved_type.summary)?.is_unsigned

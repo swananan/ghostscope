@@ -307,3 +307,168 @@ impl LoadedObjfile {
         Ok(Some((ty, summary)))
     }
 }
+
+impl LoadedObjfile {
+    // Use the first non-type parameter DIE. Producers may print integer
+    // suffixes differently or omit default arguments from DW_AT_name.
+    pub(crate) fn first_template_value(&self, id: TypeId) -> Result<Option<u64>> {
+        let Some(loc) = self.cpp_normalized_type(id)? else {
+            return Ok(None);
+        };
+        let unit = loc.unit(self.dwarf())?;
+        let mut tree = unit.entries_tree(Some(loc.die_off))?;
+        let mut children = tree.root()?.children();
+        while let Some(child) = children.next()? {
+            if child.entry().tag() == gimli::DW_TAG_template_value_parameter {
+                return Ok(child
+                    .entry()
+                    .attr(gimli::DW_AT_const_value)
+                    .and_then(|attr| attr.udata_value()));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn template_type_pack(
+        &self,
+        id: TypeId,
+        limit: usize,
+    ) -> Result<Option<Vec<TypeId>>> {
+        let Some(loc) = self.cpp_normalized_type(id)? else {
+            return Ok(None);
+        };
+        let dwarf = self.dwarf();
+        let unit = loc.unit(dwarf)?;
+        let mut tree = unit.entries_tree(Some(loc.die_off))?;
+        let mut children = tree.root()?.children();
+        let mut pack = None;
+        while let Some(child) = children.next()? {
+            if child.entry().tag() != gimli::DW_TAG_GNU_template_parameter_pack {
+                continue;
+            }
+            if pack.is_some() {
+                return Ok(None);
+            }
+            let mut types = Vec::new();
+            let mut parameters = child.children();
+            while let Some(parameter) = parameters.next()? {
+                let entry = parameter.entry();
+                if entry.tag() != gimli::DW_TAG_template_type_parameter || types.len() >= limit {
+                    return Ok(None);
+                }
+                let Some(ty) = resolve_type_ref_with_origins(dwarf, entry, &unit)? else {
+                    return Ok(None);
+                };
+                let Some(ty) = normalize_type_loc(dwarf, self, ty)? else {
+                    return Ok(None);
+                };
+                types.push(ty.in_context(loc.semantic_cu()).type_id(id.module));
+            }
+            pack = Some(types);
+        }
+        Ok(pack)
+    }
+
+    // Tuple elements are separate _Head_base<I, T, ...> subobjects, often
+    // stored in reverse order. Use I for identity and the DIE for every offset.
+    pub(crate) fn cpp_tuple_heads(&self, id: TypeId) -> Result<Vec<(u64, TypeId)>> {
+        let dwarf = self.dwarf();
+        let Some(root) = self.cpp_normalized_type(id)? else {
+            return Ok(vec![]);
+        };
+        let mut pending = vec![(root, 0u64)];
+        let mut fields = std::collections::BTreeMap::new();
+        let mut remaining = 128;
+        while let Some((loc, base)) = pending.pop() {
+            anyhow::ensure!(remaining > 0, "tuple inheritance limit exceeded");
+            remaining -= 1;
+            let unit = loc.unit(dwarf)?;
+            let record = unit.entry(loc.die_off)?;
+            let name = resolve_name_with_origins(dwarf, &unit, &record)?.unwrap_or_default();
+            let index = if name.starts_with("_Head_base<") {
+                self.first_template_value(loc.type_id(id.module))?
+                    .and_then(|n| usize::try_from(n).ok())
+            } else {
+                None
+            };
+            let mut tree = unit.entries_tree(Some(loc.die_off))?;
+            let root = tree.root()?;
+            let mut children = root.children();
+            while let Some(child) = children.next()? {
+                let entry = child.entry();
+                let inherit = entry.tag() == gimli::DW_TAG_inheritance;
+                if !inherit
+                    && (index.is_none()
+                        || entry.tag() != gimli::DW_TAG_member
+                        || resolve_name_with_origins(dwarf, &unit, entry)?.as_deref()
+                            != Some("_M_head_impl"))
+                {
+                    continue;
+                }
+                anyhow::ensure!(
+                    entry.attr(gimli::DW_AT_virtuality).is_none(),
+                    "virtual tuple base"
+                );
+                let offset = DetailedParser::static_data_member_offset(entry, &unit, "tuple field")
+                    .and_then(|o| base.checked_add(o))
+                    .ok_or_else(|| anyhow::anyhow!("missing tuple offset"))?;
+                let ty = resolve_type_ref_with_origins(dwarf, entry, &unit)?
+                    .ok_or_else(|| anyhow::anyhow!("missing tuple type"))?;
+                let ty = normalize_type_loc(dwarf, self, ty.in_context(loc.semantic_cu()))?
+                    .ok_or_else(|| anyhow::anyhow!("incomplete tuple type"))?;
+                if inherit {
+                    pending.push((ty, offset));
+                } else if let Some(i) = index {
+                    anyhow::ensure!(
+                        fields.insert(i, (offset, ty.type_id(id.module))).is_none(),
+                        "duplicate tuple field"
+                    );
+                }
+            }
+        }
+        anyhow::ensure!(
+            fields.keys().copied().eq(0..fields.len()),
+            "incomplete tuple fields"
+        );
+        Ok(fields.into_values().collect())
+    }
+}
+
+impl LoadedObjfile {
+    /// A base link alone cannot prove a node's payload offset. Find a
+    /// concrete specialization in this CU with the same first type DIE.
+    pub(crate) fn container_node(&self, element: TypeId, stem: &str) -> Result<Option<TypeId>> {
+        let leaf = stem.rsplit("::").next().unwrap_or(stem);
+        let candidates = self.type_name_index()?.cpp_specializations(leaf);
+        let mut node = None;
+        for c in candidates {
+            let loc = TypeLoc {
+                object: c.object,
+                cu_off: c.cu_offset,
+                die_off: c.die_offset,
+                importing_cu: c.importing_cu,
+            };
+            let id = loc.type_id(element.module);
+            if id.die.cu != element.die.cu {
+                continue;
+            }
+            let Some((parameter, _)) = self.template_type_parameter(id, 0)? else {
+                continue;
+            };
+            if parameter != element {
+                continue;
+            }
+            let Some(name) = qualified_name_from_dwarf(self.dwarf(), loc, true)? else {
+                continue;
+            };
+            if name.split('<').next() != Some(stem) {
+                continue;
+            }
+            if node.is_some_and(|prior| prior != id) {
+                return Ok(None);
+            }
+            node = Some(id);
+        }
+        Ok(node)
+    }
+}

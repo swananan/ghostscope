@@ -28,6 +28,15 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 ))
             }
         };
+        self.compare_memory(a_expr, b_expr, len_iv)
+    }
+
+    pub(super) fn compare_memory(
+        &mut self,
+        a_expr: &Expr,
+        b_expr: &Expr,
+        len_iv: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>> {
         let i32_ty = self.context.i32_type();
         let len_i32 = if len_iv.get_type().get_bit_width() > 32 {
             self.builder

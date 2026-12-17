@@ -200,6 +200,23 @@ pub(crate) enum IndirectSequenceKind {
 /// Implementations keep object-file storage in the analyzer while adapters
 /// own source-language identities, producer conventions, and layout checks.
 pub(crate) trait ValueAdapterContext {
+    fn container_node(&self, _element: TypeId, _stem: &str) -> Result<Option<ResolvedType>> {
+        Ok(None)
+    }
+
+    fn first_template_value(&self, _id: TypeId) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    /// Canonical types in declaration order for a single template type pack.
+    /// A missing, incomplete, or oversized pack cannot prove the layout.
+    fn template_type_pack(&self, _id: TypeId, _limit: usize) -> Result<Option<Vec<TypeId>>> {
+        Ok(None)
+    }
+
+    fn tuple_heads(&self, _id: TypeId) -> Result<Vec<TypeProjection>> {
+        Ok(Vec::new())
+    }
     fn canonical_type_id(&self, id: TypeId) -> Result<Option<TypeId>> {
         Ok(Some(id))
     }

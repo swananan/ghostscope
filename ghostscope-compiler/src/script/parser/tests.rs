@@ -1510,3 +1510,22 @@ fn parse_cpp_signature_targets_and_module_separator() {
         assert!(super::parse_trace_target(invalid).is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn cpp_observers_allow_chains_but_no_arguments() {
+    for expr in [
+        "p.get()->id",
+        "(*p).name.size()",
+        "a.data()[1]",
+        "v[0].value().2",
+    ] {
+        let script = format!("trace foo {{ print {expr}; }}");
+        parse(&script).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+    for expr in ["v.resize(3)", "a.size(1,2)", "v.data()."] {
+        assert!(
+            parse(&format!("trace foo {{ print {expr}; }}")).is_err(),
+            "{expr}"
+        );
+    }
+}
