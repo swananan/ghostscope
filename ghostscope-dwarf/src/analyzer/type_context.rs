@@ -370,6 +370,34 @@ impl DwarfAnalyzer {
         })
     }
 
+    /// Indexing is enabled only for layouts with validated element identity
+    /// and a checked pointer range. Capture limits never affect the bound.
+    pub fn checked_sequence_layout(
+        &self,
+        current: &ResolvedType,
+        path: Option<&Path>,
+    ) -> Result<(crate::PointerRangeLayout, ResolvedType)> {
+        let resolution = self.resolve_value_read_plan_with_options(
+            current,
+            path,
+            ValueReadPlanOptions {
+                max_nesting_depth: 0,
+            },
+        )?;
+        if let Some(ValueReadPlan {
+            capture: ValueCapturePlan::PointerRange(range),
+            sequence_element: Some(element),
+            ..
+        }) = resolution.plan
+        {
+            return Ok((range, element));
+        }
+        anyhow::bail!(
+            "unsupported subscript on '{}' without a validated contiguous sequence layout",
+            current.summary.type_name()
+        )
+    }
+
     /// Build a semantic capture plan when a source-language adapter recognizes
     /// the current physical type. Unknown values keep the ordinary DWARF path.
     pub fn value_read_plan(
@@ -1198,6 +1226,15 @@ impl DwarfAnalyzer {
 }
 
 impl crate::language::ValueAdapterContext for DwarfAnalyzer {
+    fn canonical_type_id(&self, id: TypeId) -> Result<Option<TypeId>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing type module"))?;
+        Ok(self.modules[path]
+            .cpp_normalized_type(id)?
+            .map(|loc| loc.type_id(id.module)))
+    }
+
     fn project_type(
         &self,
         current: &ResolvedType,

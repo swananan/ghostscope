@@ -318,12 +318,24 @@ pub enum HashTableBucketSource {
     },
 }
 
+/// Offsets of three native pointers in a checked contiguous container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerRangeLayout {
+    pub start: u64,
+    pub end: u64,
+    pub capacity: u64,
+    pub stride: u64,
+}
+
 /// Physical capture strategy used by a semantic value adapter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ValueCapturePlan {
+    PointerRange(PointerRangeLayout),
     /// Read an embedded value at a DWARF-derived member projection and present
     /// it using the projected type rather than the physical wrapper type.
-    ProjectedValue { value: TypeProjection },
+    ProjectedValue {
+        value: TypeProjection,
+    },
     /// Read the physical root value in place, but register and format it using
     /// a DWARF-derived semantic view of selected embedded fields. `fields`
     /// retains exact identities for optional nested adapter planning.

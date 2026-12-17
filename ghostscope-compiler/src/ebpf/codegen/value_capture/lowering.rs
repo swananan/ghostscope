@@ -478,6 +478,7 @@ pub(in crate::ebpf::codegen) fn compile_nested_root_source(
                 ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE + max_len,
             )
         }
+        ghostscope_dwarf::ValueCapturePlan::PointerRange(_) => return Ok(None),
         ghostscope_dwarf::ValueCapturePlan::IndirectSequence {
             data,
             length,

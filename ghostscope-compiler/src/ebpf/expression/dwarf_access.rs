@@ -131,12 +131,18 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             let offset = match step {
                 BoundStep::LoadPointer(ty) => {
                     let value = self.read_dynamic_address_value(address, &ty)?;
-                    address = self.compiled_pointer_value_to_runtime_address(
+                    let loaded = self.compiled_pointer_value_to_runtime_address(
                         value,
                         "access_pointer_int",
                         "access_pointer_ptr",
                         "expected an object pointer",
                     )?;
+                    address = address.with_value(loaded.value);
+                    continue;
+                }
+                BoundStep::CheckedIndex { index, range } => {
+                    let index = self.compile_element_offset(&index, 0, 1)?;
+                    address = self.checked_element_address(address, range, index, status)?;
                     continue;
                 }
                 BoundStep::Offset(offset) => self.context.i64_type().const_int(offset, false),
@@ -168,9 +174,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 | Expr::PointerDeref(_)
         ) {
             let expanded = self.expand_dwarf_aliases(expr)?;
-            if let Some(access) =
-                crate::sema::Access::from_expr(&expanded).map_err(CodeGenError::TypeError)?
-            {
+            if let Some(access) = self.plan_access(&expanded)? {
                 if !access.is_dynamic() || self.variable_exists(&access.root) {
                     return Ok(None);
                 }

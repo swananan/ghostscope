@@ -539,3 +539,80 @@ async fn test_cpp_names_reject_invalid_bindings() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn test_cpp_standard_library() -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let result = run_ghostscope_with_script_for_target(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "TXT:{}:{}:{}", ns1::short_text,ns1::heap_text,ns1::bytes;
+    print "EMPTY:{}:{}", ns1::empty_text,ns1::empty_ids;
+    print "IDS:{}:{}", ns1::ids, ns1::Box<ns1::Box<int>>::count;
+    let i=1;
+    print "SELECT:{}:{}:{}",ns1::ids[0],ns1::ids[i],ns1::rows[i].y;
+    if &ns1::ids[i] == ns1::second_id && ns1::rows[0].x == 12 { print "ELEMENT_OK"; }
+    print "OOB:{}:{}",ns1::ids[3],ns1::empty_ids[0];
+}
+"#,
+        5,
+        &target,
+    )
+    .await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for expected in [
+        r#"TXT:"tiny":"a string that uses heap storage":"a\0\xff""#,
+        r#"EMPTY:"":[]"#,
+        "IDS:[10, -20, 30]:37",
+        "SELECT:10:-20:42",
+        "ELEMENT_OK",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected}: {stdout} {stderr}"
+        );
+    }
+    let mut errors = stdout
+        .lines()
+        .filter(|line| line.trim_start().starts_with("OOB:"))
+        .peekable();
+    assert!(errors.peek().is_some(), "missing OOB output: {stdout}");
+    for line in errors {
+        assert_eq!(
+            line.matches("<address compute failed>").count(),
+            2,
+            "{line}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_standard_library_capture_limit_does_not_limit_indexing() -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let result = common::runner::GhostscopeRunner::new()
+        .with_script(
+            r#"trace ns1::Foo::bar(int) {
+            print "CAP:{}", ns1::ids;
+            print "LAST:{}", ns1::ids[2];
+        }"#,
+        )
+        .with_config_content("[ebpf]\nmem_dump_cap = 9\n")
+        .attach_to(&target)
+        .timeout_secs(5)
+        .enable_sysmon_for_target(false)
+        .run()
+        .await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    assert!(
+        stdout.contains("CAP:[10, -20] <truncated: capture limit>") && stdout.contains("LAST:30"),
+        "{stdout} {stderr}"
+    );
+    Ok(())
+}

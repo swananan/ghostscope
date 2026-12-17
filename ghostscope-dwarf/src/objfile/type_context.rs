@@ -829,6 +829,9 @@ impl LoadedObjfile {
     }
 
     pub(crate) fn qualified_type_name(&self, current: TypeId) -> Result<Option<String>> {
+        if let Some(loc) = self.cpp_normalized_type(current)? {
+            return qualified_name_from_dwarf(self.dwarf(), loc, true);
+        }
         qualified_type_name_from_dwarf(self.dwarf(), type_loc(current)?)
     }
 

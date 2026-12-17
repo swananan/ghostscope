@@ -1427,15 +1427,39 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         expr: &crate::script::Expr,
     ) -> Result<Option<VariableReadPlan>> {
         let expanded = self.expand_dwarf_aliases(expr)?;
-        let Some(access) =
-            crate::sema::Access::from_expr(&expanded).map_err(CodeGenError::TypeError)?
-        else {
+        let Some(access) = self.plan_access(&expanded)? else {
             return Ok(None);
         };
         if access.is_dynamic() || self.variable_exists(&access.root) {
             return Ok(None);
         }
         self.bind_access_prefix(&access)
+    }
+
+    pub(in crate::ebpf) fn plan_access(
+        &self,
+        expr: &crate::script::Expr,
+    ) -> Result<Option<crate::sema::Access>> {
+        let Some(mut access) =
+            crate::sema::Access::from_expr(expr).map_err(CodeGenError::TypeError)?
+        else {
+            return Ok(None);
+        };
+        if !self.variable_exists(&access.root) {
+            if let (Some(analyzer), Some(ctx)) = (
+                self.process_analyzer,
+                self.current_compile_time_context.as_ref(),
+            ) {
+                let address = ghostscope_dwarf::ModuleAddress::new(
+                    ctx.module_path.clone().into(),
+                    ctx.pc_address,
+                );
+                access
+                    .split_container_index(analyzer, &address)
+                    .map_err(|e| CodeGenError::DwarfError(e.to_string()))?;
+            }
+        }
+        Ok(Some(access))
     }
 
     pub(in crate::ebpf) fn bind_access_prefix(
@@ -1484,9 +1508,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         expr: &crate::script::Expr,
     ) -> Result<Option<(ghostscope_dwarf::TypeInfo, Option<ghostscope_dwarf::TypeId>)>> {
         let expanded = self.expand_dwarf_aliases(expr)?;
-        let Some(access) =
-            crate::sema::Access::from_expr(&expanded).map_err(CodeGenError::TypeError)?
-        else {
+        let Some(access) = self.plan_access(&expanded)? else {
             return Ok(None);
         };
         if self.variable_exists(&access.root) {

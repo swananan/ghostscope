@@ -14,6 +14,7 @@ pub mod helper_functions;
 pub mod instruction; // New staged transmission and ringbuf messaging
 mod invocation;
 pub mod maps;
+mod pointer_range;
 mod runtime_binding;
 pub mod variables;
 

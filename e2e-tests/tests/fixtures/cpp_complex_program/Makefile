@@ -1,5 +1,5 @@
 CXX ?= g++
-CXXFLAGS ?= -g -O0 -Wall -Wextra
+CXXFLAGS ?= -std=c++17 -g -O0 -Wall -Wextra
 BINARY ?= cpp_complex_program
 OBJ ?= main.o
 

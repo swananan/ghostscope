@@ -200,6 +200,10 @@ pub(crate) enum IndirectSequenceKind {
 /// Implementations keep object-file storage in the analyzer while adapters
 /// own source-language identities, producer conventions, and layout checks.
 pub(crate) trait ValueAdapterContext {
+    fn canonical_type_id(&self, id: TypeId) -> Result<Option<TypeId>> {
+        Ok(Some(id))
+    }
+
     fn project_type(
         &self,
         current: &ResolvedType,

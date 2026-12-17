@@ -41,12 +41,13 @@ pub use unwind_plan::{
     UnwindDiagnostic, UnwindDiagnosticKind,
 };
 pub use value::{
-    BTreeArrayCapture, BTreeEdgesCapture, HashTableBucketSource, ProjectedValueRead,
-    ProjectedValueStep, ProjectedViewField, ProjectedViewFieldCapture, RingSequenceLength,
-    ValueAdapterOutcome, ValueAdapterReport, ValueAdapterStage, ValueCapturePlan,
-    ValueHashTableField, ValueNestedFieldPlan, ValueNestedHashTableFieldPlan, ValueNestedPlan,
-    ValueNestedVariantCondition, ValueNestedVariantFieldPlan, ValueReadPlan, ValueReadPlanOptions,
-    ValueReadPlanResolution, DEFAULT_VALUE_ADAPTER_NESTING_DEPTH, MAX_VALUE_ADAPTER_NESTING_DEPTH,
+    BTreeArrayCapture, BTreeEdgesCapture, HashTableBucketSource, PointerRangeLayout,
+    ProjectedValueRead, ProjectedValueStep, ProjectedViewField, ProjectedViewFieldCapture,
+    RingSequenceLength, ValueAdapterOutcome, ValueAdapterReport, ValueAdapterStage,
+    ValueCapturePlan, ValueHashTableField, ValueNestedFieldPlan, ValueNestedHashTableFieldPlan,
+    ValueNestedPlan, ValueNestedVariantCondition, ValueNestedVariantFieldPlan, ValueReadPlan,
+    ValueReadPlanOptions, ValueReadPlanResolution, DEFAULT_VALUE_ADAPTER_NESTING_DEPTH,
+    MAX_VALUE_ADAPTER_NESTING_DEPTH,
 };
 pub(crate) use variable_plan::PlanError;
 pub use variable_plan::{

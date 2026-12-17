@@ -219,6 +219,23 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     },
                 )
             }
+            ghostscope_dwarf::ValueCapturePlan::PointerRange(range) => {
+                let (max_elements, max_len, data_len) = sequence_capture_limits(cap, range.stride)?;
+                (
+                    data_len,
+                    ComplexArgSource::IndirectSequence {
+                        descriptor,
+                        range_capacity: Some(range.capacity),
+                        data_offset: range.start,
+                        data_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+                        length_offset: range.end,
+                        length_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+                        element_stride: range.stride,
+                        max_elements,
+                        max_len,
+                    },
+                )
+            }
             ghostscope_dwarf::ValueCapturePlan::IndirectSequence {
                 data,
                 length,
@@ -231,6 +248,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 (
                     data_len,
                     ComplexArgSource::IndirectSequence {
+                        range_capacity: None,
                         descriptor,
                         data_offset,
                         data_access_size,
