@@ -62,7 +62,7 @@ impl DwarfAnalyzer {
             .map(|metadata| metadata.map(TypeOrigin::from))
     }
 
-    fn qualified_type_name(&self, type_id: TypeId) -> Result<Option<String>> {
+    pub(super) fn qualified_type_name(&self, type_id: TypeId) -> Result<Option<String>> {
         let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
             anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
         })?;
@@ -879,7 +879,9 @@ impl DwarfAnalyzer {
                     fields: nested_fields,
                 })
             }
-            ValueCapturePlan::IndirectSequence { .. }
+            ValueCapturePlan::Traversal(_)
+            | ValueCapturePlan::PointerRange(_)
+            | ValueCapturePlan::IndirectSequence { .. }
             | ValueCapturePlan::IndirectRingSequence { .. } => plan
                 .sequence_element
                 .as_ref()
@@ -1226,6 +1228,60 @@ impl DwarfAnalyzer {
 }
 
 impl crate::language::ValueAdapterContext for DwarfAnalyzer {
+    fn container_node(&self, element: TypeId, stem: &str) -> Result<Option<ResolvedType>> {
+        let path = self
+            .module_path_for_id(element.module)
+            .ok_or_else(|| anyhow::anyhow!("missing container module"))?;
+        let Some(id) = self.modules[path].container_node(element, stem)? else {
+            return Ok(None);
+        };
+        let Some(summary) = self.type_summary(id)? else {
+            return Ok(None);
+        };
+        Ok(Some(ResolvedType::new(
+            summary,
+            TypeIdentity::Dwarf(id),
+            self.type_origin(id)?,
+        )))
+    }
+
+    fn first_template_value(&self, id: TypeId) -> Result<Option<u64>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing template module"))?;
+        self.modules[path].first_template_value(id)
+    }
+
+    fn template_type_pack(&self, id: TypeId, limit: usize) -> Result<Option<Vec<TypeId>>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing template module"))?;
+        self.modules[path].template_type_pack(id, limit)
+    }
+
+    fn tuple_heads(&self, id: TypeId) -> Result<Vec<TypeProjection>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing tuple module"))?;
+        self.modules[path]
+            .cpp_tuple_heads(id)?
+            .into_iter()
+            .map(|(offset, ty)| {
+                let summary = self
+                    .type_summary(ty)?
+                    .ok_or_else(|| anyhow::anyhow!("missing tuple field"))?;
+                Ok(TypeProjection {
+                    layout: TypeProjectionLayout::Member { offset },
+                    resolved_type: ResolvedType::new(
+                        summary,
+                        TypeIdentity::Dwarf(ty),
+                        self.type_origin(ty)?,
+                    ),
+                })
+            })
+            .collect()
+    }
+
     fn canonical_type_id(&self, id: TypeId) -> Result<Option<TypeId>> {
         let path = self
             .module_path_for_id(id.module)

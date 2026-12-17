@@ -1,14 +1,14 @@
 use super::*;
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
-    fn btree_payload_u64_ptr(
+    pub(super) fn sequence_payload_ptr(
         &self,
         data_ptr: PointerValue<'ctx>,
         offset: usize,
         name: &str,
     ) -> Result<PointerValue<'ctx>> {
         // SAFETY: every caller derives the fixed offset from the validated
-        // B-Tree reservation and record layout.
+        // sequence or B-Tree reservation and record layout.
         let field_ptr_i8 = unsafe {
             self.builder
                 .build_gep(
@@ -80,7 +80,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let i32_type = self.context.i32_type();
         let i64_type = self.context.i64_type();
         let ptr_type = self.context.ptr_type(AddressSpace::default());
-        let destination = self.btree_payload_u64_ptr(
+        let destination = self.sequence_payload_ptr(
             var_data_ptr,
             destination_offset,
             &format!("{name}_destination"),
@@ -407,7 +407,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
             for slot in 0..node_slots {
                 let record_offset = header_len + slot * record_size;
-                let node_ptr = self.btree_payload_u64_ptr(
+                let node_ptr = self.sequence_payload_ptr(
                     var_data_ptr,
                     record_offset,
                     &format!("btree_node_{slot}_address_ptr"),
@@ -437,7 +437,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
                 self.builder.position_at_end(capture_block);
 
-                let height_ptr = self.btree_payload_u64_ptr(
+                let height_ptr = self.sequence_payload_ptr(
                     var_data_ptr,
                     record_offset + ghostscope_protocol::BTREE_NODE_HEIGHT_OFFSET,
                     &format!("btree_node_{slot}_height_ptr"),
@@ -492,7 +492,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     node_length,
                     &format!("btree_node_{slot}_stored_length"),
                 )?;
-                let captured_ptr = self.btree_payload_u64_ptr(
+                let captured_ptr = self.sequence_payload_ptr(
                     var_data_ptr,
                     ghostscope_protocol::BTREE_CAPTURED_ITEM_COUNT_OFFSET,
                     &format!("btree_node_{slot}_captured_ptr"),
@@ -770,7 +770,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
 
         self.builder.position_at_end(finish_block);
-        let captured_ptr = self.btree_payload_u64_ptr(
+        let captured_ptr = self.sequence_payload_ptr(
             var_data_ptr,
             ghostscope_protocol::BTREE_CAPTURED_ITEM_COUNT_OFFSET,
             "btree_final_captured_ptr",

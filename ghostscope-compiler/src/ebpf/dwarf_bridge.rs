@@ -1455,7 +1455,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     ctx.pc_address,
                 );
                 access
-                    .split_container_index(analyzer, &address)
+                    .split_object_access(analyzer, &address)
                     .map_err(|e| CodeGenError::DwarfError(e.to_string()))?;
             }
         }

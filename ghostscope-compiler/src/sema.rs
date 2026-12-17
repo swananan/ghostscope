@@ -150,6 +150,7 @@ pub(crate) struct Access {
 }
 
 enum Step {
+    Method(String),
     Index(Expr),
     Project(VariableAccessSegment),
 }
@@ -167,9 +168,38 @@ pub(crate) enum BoundStep {
         index: Expr,
         stride: u64,
     },
-    CheckedIndex {
-        index: Expr,
-        range: ghostscope_dwarf::PointerRangeLayout,
+    Traversal {
+        layout: ghostscope_dwarf::TraversalLayout,
+        op: SequenceOp,
+    },
+    Sequence {
+        layout: ghostscope_dwarf::SequenceLayout,
+        op: SequenceOp,
+    },
+    RequirePresent(u64),
+    RequirePointer(u64),
+    Inspect(Inspection),
+}
+
+pub(crate) enum SequenceOp {
+    Index(Expr),
+    Last,
+    Len,
+    Capacity,
+    Empty,
+    Data,
+}
+pub(crate) enum Inspection {
+    Pointer(u64),
+    Flag(u64),
+    VariantIndex {
+        offset: u64,
+        valueless: u8,
+    },
+    StrongCount {
+        control: u64,
+        count: u64,
+        expired: bool,
     },
 }
 
@@ -195,6 +225,23 @@ impl Access {
     pub fn from_expr(expr: &Expr) -> Result<Option<Self>, String> {
         let (base, segment) = match expr {
             Expr::Variable(name) => return Ok(Some(Self::variable(name))),
+            Expr::MemberAccess(obj, selector) if selector.call => {
+                if !selector.qualifier.is_empty() {
+                    return Err("qualified method calls are not supported".into());
+                }
+                let Some(mut access) = Self::from_expr(obj)? else {
+                    return Err("read-only method needs a typed object".into());
+                };
+                // Bind p->observer() exactly like (*p).observer(). This
+                // reuses the null and engagement checks of each receiver.
+                if selector.op == MemberOp::Arrow {
+                    access
+                        .tail
+                        .push(Step::Project(VariableAccessSegment::Dereference));
+                }
+                access.tail.push(Step::Method(selector.field.clone()));
+                return Ok(Some(access));
+            }
             Expr::MemberAccess(obj, selector) if selector.op == MemberOp::Arrow => {
                 // Alias expansion may expose an address-of or constant pointer
                 // arithmetic. Both select the object before applying the field.
@@ -252,15 +299,24 @@ impl Access {
         Ok(Some(access))
     }
 
-    /// A constant index into a container still depends on its runtime
-    /// descriptor. Keep ordinary arrays folded into DWARF storage locations.
-    pub fn split_container_index(
+    /// Keep native paths in DWARF storage, including register-backed
+    /// fields. Split at the first operator requiring a verified adapter.
+    pub fn split_object_access(
         &mut self,
         analyzer: &DwarfAnalyzer,
         address: &ModuleAddress,
     ) -> ghostscope_dwarf::Result<()> {
         for (position, segment) in self.prefix.segments.iter().enumerate() {
-            if !matches!(segment, VariableAccessSegment::ArrayIndex(_)) {
+            if !matches!(
+                segment,
+                VariableAccessSegment::ArrayIndex(_)
+                    | VariableAccessSegment::Dereference
+                    | VariableAccessSegment::TupleIndex(_)
+                    | VariableAccessSegment::ExplicitMember {
+                        base: MemberBase::Pointer,
+                        ..
+                    }
+            ) {
                 continue;
             }
             if !analyzer.is_cpp_scope(&analyzer.resolve_pc(address)?)? {
@@ -279,6 +335,17 @@ impl Access {
                 Some(TypeInfo::StructType { .. })
             ) {
                 continue;
+            }
+            if !matches!(segment, VariableAccessSegment::ArrayIndex(_)) {
+                let Some(ty) = analyzer.resolved_type_for_plan(&plan)? else {
+                    continue;
+                };
+                if analyzer
+                    .cpp_object(&ty, plan.module_path.as_deref())?
+                    .is_none()
+                {
+                    continue;
+                }
             }
             let mut steps = self
                 .prefix
@@ -346,22 +413,78 @@ impl Access {
                 strip_type_aliases(&current.summary),
                 TypeInfo::PointerType { .. }
             );
-            if pointer && !steps.is_empty() {
+            // Pointer-returning observers already produced the pointer value.
+            let pointer_value = matches!(
+                steps.last(),
+                Some(
+                    BoundStep::Inspect(Inspection::Pointer(_))
+                        | BoundStep::Sequence {
+                            op: SequenceOp::Data,
+                            ..
+                        }
+                )
+            );
+            if pointer && !steps.is_empty() && !pointer_value {
                 steps.push(BoundStep::LoadPointer(current.summary.clone()));
             }
+            if matches!(step, Step::Method(_)) && pointer {
+                return Err("method receiver does not match . or ->".into());
+            }
+            let needs_adapter = matches!(step, Step::Method(..))
+                || (!pointer
+                    && matches!(
+                        step,
+                        Step::Index(_)
+                            | Step::Project(
+                                VariableAccessSegment::TupleIndex(_)
+                                    | VariableAccessSegment::Dereference
+                                    | VariableAccessSegment::ExplicitMember {
+                                        base: MemberBase::Pointer,
+                                        ..
+                                    }
+                            )
+                    ));
+            // Rust tuples also use .0 on a struct-shaped DWARF type.
+            // Preserve native member projection outside C++ receivers.
+            if needs_adapter
+                && current
+                    .origin
+                    .as_ref()
+                    .is_some_and(|origin| origin.language == ghostscope_dwarf::SourceLanguage::Cpp)
+                && matches!(
+                    strip_type_aliases(&current.summary),
+                    TypeInfo::StructType { .. }
+                )
+            {
+                let object = analyzer
+                    .cpp_object(&current, prefix.module_path.as_deref())
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| {
+                        format!(
+                            "no verified read-only operation for '{}'",
+                            current.summary.type_name()
+                        )
+                    })?;
+                let (result, member) = cpp::bind_object(object, step, &mut steps)?;
+                current = result;
+                if let Some(member) = member {
+                    let projected = project(
+                        &current,
+                        &member.on_record(true).map_err(|e| e.to_string())?,
+                    )?;
+                    let TypeProjectionLayout::Member { offset } = projected.layout else {
+                        return Err("expected member after ->".into());
+                    };
+                    steps.push(BoundStep::Offset(offset));
+                    current = projected.resolved_type;
+                }
+                continue;
+            }
             match step {
+                Step::Method(method) => {
+                    return Err(format!("unsupported read-only operation {method}()"))
+                }
                 Step::Index(index) => {
-                    if matches!(
-                        strip_type_aliases(&current.summary),
-                        TypeInfo::StructType { .. }
-                    ) {
-                        let (range, element) = analyzer
-                            .checked_sequence_layout(&current, prefix.module_path.as_deref())
-                            .map_err(|e| e.to_string())?;
-                        steps.push(BoundStep::CheckedIndex { index, range });
-                        current = element;
-                        continue;
-                    }
                     // Only the stride and element identity are requested here.
                     let projected = project(&current, &VariableAccessSegment::ArrayIndex(0))?;
                     let TypeProjectionLayout::Element { stride } = projected.layout else {
@@ -371,6 +494,9 @@ impl Access {
                     current = projected.resolved_type;
                 }
                 Step::Project(VariableAccessSegment::Dereference) => {
+                    if pointer_value {
+                        steps.push(BoundStep::Offset(0));
+                    }
                     current = project(&current, &VariableAccessSegment::Dereference)?.resolved_type;
                 }
                 Step::Project(member) => {

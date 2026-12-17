@@ -135,6 +135,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map(Path::to_path_buf)
             .or(fallback_module_path);
         DynamicTypeInfo {
+            computed: false,
             resolved_type,
             type_module_path,
         }

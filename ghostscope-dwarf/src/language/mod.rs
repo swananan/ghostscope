@@ -97,7 +97,11 @@ pub(crate) fn build_nested_value_read_plan(
     type_module_path: Option<&Path>,
     resolve_nested: &mut dyn FnMut(&crate::ResolvedType, &str) -> Option<crate::ValueReadPlan>,
 ) -> NestedValuePlanResolution {
-    let crate::ValueCapturePlan::InlineView { output_type, .. } = capture else {
+    let crate::ValueCapturePlan::InlineView {
+        output_type,
+        fields,
+    } = capture
+    else {
         return NestedValuePlanResolution::NotApplicable;
     };
     if !matches!(
@@ -111,10 +115,8 @@ pub(crate) fn build_nested_value_read_plan(
         SourceLanguage::Rust => {
             rust::build_variant_nested_plan(context, current, type_module_path, resolve_nested)
         }
-        SourceLanguage::C
-        | SourceLanguage::Cpp
-        | SourceLanguage::Other(_)
-        | SourceLanguage::Unknown => None,
+        SourceLanguage::Cpp => cpp::object::nested_variant(output_type, fields, resolve_nested),
+        SourceLanguage::C | SourceLanguage::Other(_) | SourceLanguage::Unknown => None,
     };
     NestedValuePlanResolution::Handled(plan)
 }

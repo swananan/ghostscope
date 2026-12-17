@@ -12,6 +12,10 @@ pub(crate) mod binary;
 pub(crate) mod dwarf_expr;
 pub(crate) mod index;
 pub(crate) mod language;
+pub use language::cpp::containers::{BlockCursor, Traversal, TraversalLayout};
+pub use language::cpp::object::{
+    Extent as SequenceExtent, HandleKind, Object as CppObject, Sequence as SequenceLayout,
+};
 pub(crate) mod loader;
 pub(crate) mod objfile;
 pub(crate) mod parser;

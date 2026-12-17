@@ -331,6 +331,8 @@ pub struct PointerRangeLayout {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ValueCapturePlan {
     PointerRange(PointerRangeLayout),
+    /// Non-contiguous or fixed-extent sequences, normalized into sequence events.
+    Traversal(crate::TraversalLayout),
     /// Read an embedded value at a DWARF-derived member projection and present
     /// it using the projected type rather than the physical wrapper type.
     ProjectedValue {

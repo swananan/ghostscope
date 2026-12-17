@@ -86,7 +86,12 @@ pub(in crate::ebpf::codegen) enum NestedValueRootSource {
         excluded_tail_bytes: u64,
         max_len: usize,
     },
+    Traversal {
+        layout: ghostscope_dwarf::TraversalLayout,
+        slots: usize,
+    },
     IndirectSequence {
+        range_capacity: Option<u64>,
         data_offset: u64,
         data_access_size: ghostscope_dwarf::MemoryAccessSize,
         length_offset: u64,
@@ -152,7 +157,7 @@ pub(in crate::ebpf::codegen) enum NestedValueChildrenSource {
         slot_stride: usize,
         slot_count: usize,
         element: Box<NestedValueSource>,
-        metadata: NestedSequenceMetadataSource,
+        metadata: Option<NestedSequenceMetadataSource>,
     },
     HashTable {
         first_slot_offset: usize,

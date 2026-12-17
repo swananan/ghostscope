@@ -2,6 +2,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberSelector {
     pub op: MemberOp,
+    pub call: bool,
     pub qualifier: Vec<String>,
     pub field: String,
     pub span: Option<std::ops::Range<usize>>,
@@ -17,6 +18,7 @@ impl From<&str> for MemberSelector {
     fn from(field: &str) -> Self {
         Self {
             op: MemberOp::Dot,
+            call: false,
             qualifier: Vec::new(),
             field: field.to_owned(),
             span: None,
@@ -33,7 +35,11 @@ impl std::fmt::Display for MemberSelector {
         for name in &self.qualifier {
             write!(f, "{name}::")?;
         }
-        f.write_str(&self.field)
+        f.write_str(&self.field)?;
+        if self.call {
+            f.write_str("()")?;
+        }
+        Ok(())
     }
 }
 

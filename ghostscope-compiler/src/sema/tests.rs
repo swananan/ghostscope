@@ -13,6 +13,7 @@ fn a_runtime_index_keeps_the_prefix_and_typed_member_request_separate() {
         )),
         MemberSelector {
             op: MemberOp::Arrow,
+            call: false,
             qualifier: vec!["ns".into(), "Base".into()],
             field: "x".into(),
             span: None,

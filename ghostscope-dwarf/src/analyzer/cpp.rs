@@ -153,3 +153,34 @@ impl DwarfAnalyzer {
         Ok(())
     }
 }
+
+impl DwarfAnalyzer {
+    /// Select only ABI-verified read-only operations for this exact object.
+    pub fn cpp_object(
+        &self,
+        ty: &ResolvedType,
+        path: Option<&std::path::Path>,
+    ) -> Result<Option<crate::CppObject>> {
+        use crate::language::{self, ValueLayout, ValueLayoutResolution};
+        if !ty
+            .origin
+            .as_ref()
+            .is_some_and(|o| o.language == crate::SourceLanguage::Cpp)
+            || !language::requires_dwarf_qualified_name(ty)
+        {
+            return Ok(None);
+        }
+        let Some(id) = ty.identity.layout_dwarf_id() else {
+            return Ok(None);
+        };
+        let name = self.qualified_type_name(id)?;
+        let ValueLayoutResolution::Applied {
+            layout: ValueLayout::Cpp(layout),
+            ..
+        } = language::resolve_value_layout(ty, name.as_deref())
+        else {
+            return Ok(None);
+        };
+        Ok(language::cpp::object::describe(self, ty, path, layout))
+    }
+}

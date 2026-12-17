@@ -13,6 +13,7 @@ mod binary;
 mod builtins;
 mod casts;
 mod dwarf_access;
+mod objects;
 mod runtime_address;
 mod special_vars;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ use tracing::debug;
 
 #[derive(Clone)]
 pub(super) struct DynamicTypeInfo {
+    pub(super) computed: bool,
     pub(super) resolved_type: ResolvedType,
     pub(super) type_module_path: Option<PathBuf>,
 }
@@ -285,6 +287,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
             },
             Expr::BinaryOp { left, op, right } => {
+                if let Some(value) = self.object_comparison(left, op, right)? {
+                    return Ok(value);
+                }
                 let (left, right) = self.bind_cpp_operands(left, op, right)?;
                 let binary_plan = self.plan_binary_expr(left, op, right)?;
                 if let BinaryEmitKind::StringComparison(string_plan) = &binary_plan.emit_kind {

@@ -74,6 +74,16 @@ impl TypeNameIndex {
         self.imports_indexed
     }
 
+    pub(crate) fn cpp_specializations(&self, stem: &str) -> Vec<TypeLoc> {
+        self.by_name
+            .iter()
+            .chain(&self.imported_by_name)
+            .filter(|(name, _)| name.strip_prefix(stem).is_some_and(|s| s.starts_with('<')))
+            .flat_map(|(_, items)| items.iter().copied())
+            .filter(|c| !c.is_declaration)
+            .collect()
+    }
+
     pub(crate) fn cpp_candidates(&self, leaf: &str) -> Vec<TypeLoc> {
         if !leaf.contains('<') {
             return self.candidates(leaf).copied().collect();
