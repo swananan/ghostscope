@@ -595,8 +595,9 @@ fn handle_function_query_result(
         .map_err(|e| e.to_string())?;
     if raw_address_count == 0 {
         return Err(format!(
-            "Function '{}' not found in any loaded module",
-            query_result.function_name
+            "Function '{}' not found in any loaded module{}",
+            query_result.function_name,
+            process_analyzer.cpp_signature_hint(&query_result.function_name, None)
         ));
     }
     if raw_address_count > 0 && addresses.is_empty() {
@@ -681,8 +682,9 @@ fn handle_function_target(
             .retain(|address| address.module_path == module);
         if query_result.addresses.is_empty() {
             return Err(format!(
-                "Function '{name}' not found in module '{}'",
-                module.display()
+                "Function '{name}' not found in module '{}'{}",
+                module.display(),
+                process_analyzer.cpp_signature_hint(name, Some(&module))
             ));
         }
     }

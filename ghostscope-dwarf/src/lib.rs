@@ -38,6 +38,7 @@ pub use runtime_unwind::{
     load_runtime_backtrace_metadata, RuntimeBacktraceLoadBudget, RuntimeBacktraceMetadata,
     RuntimeTextSymbol,
 };
+pub use type_syntax::cpp::{qualified_name as cpp_qualified_name, Signature as CppSignature};
 
 // Re-export essential core and semantic support types.
 pub use core::{

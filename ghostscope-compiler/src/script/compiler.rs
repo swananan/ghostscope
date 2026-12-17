@@ -607,15 +607,17 @@ impl<'a> AstCompiler<'a> {
                         .collect();
                     if addresses.is_empty() {
                         return Err(CompileError::Other(format!(
-                            "No addresses resolved for function '{func_name}' in module '{}'",
-                            module.display()
+                            "No addresses resolved for function '{func_name}' in module '{}'{}",
+                            module.display(),
+                            analyzer.cpp_signature_hint(func_name, Some(module))
                         )));
                     }
                     addresses
                 } else {
                     if module_addresses.is_empty() {
                         return Err(CompileError::Other(format!(
-                            "No addresses resolved for function '{func_name}' - function not found in debug symbols"
+                            "No addresses resolved for function '{func_name}' - function not found in debug symbols{}",
+                            analyzer.cpp_signature_hint(func_name, None)
                         )));
                     }
                     let target_path = self.configured_target_path();

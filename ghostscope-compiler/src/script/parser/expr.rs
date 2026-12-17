@@ -503,7 +503,7 @@ fn parse_factor(pair: Pair<Rule>) -> Result<Expr> {
                     let val = inner.as_str() == "true";
                     Ok(Expr::Bool(val))
                 }
-                Rule::value_name => Ok(parse_value_name(inner)),
+                Rule::value_name => parse_value_name(inner),
                 Rule::special_var => {
                     let var_name = inner.as_str().to_string();
                     Ok(Expr::SpecialVar(var_name))
@@ -801,7 +801,7 @@ fn parse_postfix_access(pair: Pair<Rule>) -> Result<Expr> {
             match base_inner.as_rule() {
                 Rule::cast_call => parse_cast_call(base_inner)?,
                 Rule::special_var => Expr::SpecialVar(base_inner.as_str().to_string()),
-                Rule::value_name => parse_value_name(base_inner),
+                Rule::value_name => parse_value_name(base_inner)?,
                 Rule::expr => parse_expr(base_inner)?,
                 _ => return Err(ParseError::UnexpectedToken(base_inner.as_rule())),
             }
@@ -880,7 +880,7 @@ fn parse_pointer_deref(pair: Pair<Rule>) -> Result<Expr> {
         Rule::pointer_deref => parse_pointer_deref(target)?,
         Rule::address_of => parse_address_of(target)?,
         Rule::special_var => Expr::SpecialVar(target.as_str().to_string()),
-        Rule::value_name => parse_value_name(target),
+        Rule::value_name => parse_value_name(target)?,
         _ => return Err(ParseError::UnexpectedToken(target.as_rule())),
     };
     // Early normalization: *(&x) => x
@@ -900,7 +900,7 @@ fn parse_address_of(pair: Pair<Rule>) -> Result<Expr> {
         Rule::pointer_deref => parse_pointer_deref(target)?,
         Rule::address_of => parse_address_of(target)?,
         Rule::special_var => Expr::SpecialVar(target.as_str().to_string()),
-        Rule::value_name => parse_value_name(target),
+        Rule::value_name => parse_value_name(target)?,
         _ => return Err(ParseError::UnexpectedToken(target.as_rule())),
     };
     // Early normalization: &(*p) => p
@@ -910,12 +910,22 @@ fn parse_address_of(pair: Pair<Rule>) -> Result<Expr> {
     }
 }
 
-fn parse_value_name(pair: pest::iterators::Pair<'_, Rule>) -> Expr {
+fn parse_value_name(pair: pest::iterators::Pair<'_, Rule>) -> Result<Expr> {
     let global = pair.as_str().starts_with("::");
     let path = pair
         .into_inner()
         .map(|part| part.as_str())
         .collect::<Vec<_>>()
         .join("::");
-    Expr::Variable(if global { format!("::{path}") } else { path })
+    let path = if path.contains('<') {
+        ghostscope_dwarf::cpp_qualified_name(&path)
+            .ok_or_else(|| ParseError::SyntaxError(format!("Invalid C++ name '{path}'")))?
+    } else {
+        path
+    };
+    Ok(Expr::Variable(if global {
+        format!("::{path}")
+    } else {
+        path
+    }))
 }

@@ -27,7 +27,16 @@ pub(crate) fn parse(type_spec: &str) -> Option<TypeSpec> {
         spec = base.trim_end();
     }
 
-    let (qualifiers, base) = strip_leading_qualifiers(spec);
+    let (mut qualifiers, mut base) = strip_leading_qualifiers(spec);
+    while let Some((prefix, tail)) = base.rsplit_once(char::is_whitespace) {
+        let qualifier = match tail {
+            "const" => TypeQualifier::Const,
+            "volatile" => TypeQualifier::Volatile,
+            _ => break,
+        };
+        qualifiers.push(qualifier);
+        base = prefix.trim_end();
+    }
     let base = ["struct ", "class ", "union ", "enum "]
         .into_iter()
         .find_map(|prefix| base.strip_prefix(prefix))

@@ -27,7 +27,12 @@ hex_address = @{ "0x" ~ ASCII_HEX_DIGIT+ }
 module_hex_address = { file_path ~ ":" ~ hex_address }
 wildcard_pattern = @{ identifier ~ "*" }
 source_line = { file_path ~ ":" ~ line_number }
-function_name = { qualified_identifier | string }
+function_name = { cpp_signature | qualified_identifier | string }
+// Keep the module colon separate. The shared type parser validates the
+// balanced template arguments and cv/ref suffixes inside this token.
+cpp_signature = @{ identifier ~ (("::" ~ identifier) | ("<" ~ (!("(" | "{" | "}") ~ ANY)*))*
+    ~ (" " | "\t")* ~ "(" ~ (!("(" | ")" | "{" | "}") ~ ANY)* ~ ")"
+    ~ ((" " | "\t")* ~ ("const" | "volatile" | "&&" | "&"))* }
 module_function = ${ file_path ~ ":" ~ !":" ~ function_name }
 qualified_identifier = @{ identifier ~ ("::" ~ identifier)* }
 
@@ -115,7 +120,10 @@ cast_call = { "cast" ~ "(" ~ expr ~ "," ~ string ~ ")" }
 special_var = @{ "$" ~ (ASCII_ALPHANUMERIC | "_")+ }
 
 // Only expression roots may select the global namespace.
-value_name = { "::"? ~ identifier ~ ("::" ~ identifier)* }
+value_name = { "::"? ~ value_component ~ ("::" ~ value_component)* }
+// Only a scope component may carry template arguments. Require the adjacent
+// trailing :: so comparisons and shifts keep their normal precedence.
+value_component = @{ identifier ~ ("<" ~ (!">::" ~ (ASCII_ALPHANUMERIC | "_" | "<" | ">" | "::" | "," | " " | "\t" | "*" | "&"))* ~ ">" ~ &"::")? }
 
 // Complex variable access patterns
 postfix_access = { postfix_base ~ postfix_suffix+ }

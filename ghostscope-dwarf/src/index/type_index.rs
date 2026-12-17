@@ -74,6 +74,22 @@ impl TypeNameIndex {
         self.imports_indexed
     }
 
+    pub(crate) fn cpp_candidates(&self, leaf: &str) -> Vec<TypeLoc> {
+        if !leaf.contains('<') {
+            return self.candidates(leaf).copied().collect();
+        }
+        let prefix = leaf.split('<').next().unwrap_or(leaf);
+        self.by_name
+            .iter()
+            .chain(&self.imported_by_name)
+            .filter(|(name, _)| {
+                name.starts_with(prefix)
+                    && crate::type_syntax::cpp::qualified_name(name).as_deref() == Some(leaf)
+            })
+            .flat_map(|(_, items)| items.iter().copied())
+            .collect()
+    }
+
     fn candidates(&self, name: &str) -> impl Iterator<Item = &TypeLoc> {
         self.by_name
             .get(name)

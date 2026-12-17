@@ -1025,6 +1025,27 @@ impl DwarfAnalyzer {
         results
     }
 
+    pub fn cpp_signature_hint(&self, name: &str, module: Option<&std::path::Path>) -> String {
+        let Some(sig) = crate::CppSignature::parse(name) else {
+            return String::new();
+        };
+        let mut names = self
+            .modules
+            .iter()
+            .filter(|(path, _)| module.is_none_or(|m| m == path.as_path()))
+            .flat_map(|(_, obj)| obj.cpp_overloads(&sig))
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        names.sort();
+        names.dedup();
+        names.truncate(8);
+        if names.is_empty() {
+            " (no matching signature evidence)".into()
+        } else {
+            format!(". Available signatures: {}", names.join(", "))
+        }
+    }
+
     /// Query function debug information across all modules.
     pub fn query_function(&self, name: &str) -> Result<FunctionQueryResult> {
         let module_addresses = self.lookup_function_addresses(name);
