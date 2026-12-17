@@ -10,8 +10,8 @@ GhostScope 把运行中程序的机器状态转换为源码感知的观测结果
 
 - 官方发布产物面向 Linux x86_64。允许实验性的 Linux AArch64 源码构建，支持 DWARF backtrace 和主可执行文件静态 TLS；trace setup 只接受与运行时架构一致的 64 位小端 ELF。
 - 源码级值依赖与目标模块对应的 DWARF。内嵌 DWARF 直接来自目标模块；独立调试文件默认严格检查可用的 `.gnu_debuglink` CRC 和 Build ID 证据。
-- C 语言的端到端覆盖最完整。C++ 仍主要按 DWARF 布局访问；Rust 则在
-  验证目标 DWARF 后，为部分标准库类型提供语义适配。当前覆盖范围见
+- C 语言的端到端覆盖最完整。C++ 和 Rust 都在验证目标 DWARF 后，为部分标准库类型提供语义适配。
+  [C++ 只读操作](scripting.md#c-只读操作)直接读取对象存储，不执行目标代码。当前覆盖范围见
   [源语言支持现状](scripting.md#源语言支持现状)，能力边界见
   [使用限制](limitations.md)。
 - 内核必须提供所需的 eBPF、uprobe 和事件传输能力，GhostScope 也必须具备使用这些设施的权限。

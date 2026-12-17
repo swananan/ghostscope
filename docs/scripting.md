@@ -162,13 +162,13 @@ GhostScope's script syntax is source-language agnostic, but real-world support d
 | Source language | Support level | What to expect |
 | --- | --- | --- |
 | C | Best | This is the primary target. Plain locals, globals, x86_64 executable static thread-local variables, pointers, arrays, structs, enums, and C strings map most directly to the current DWARF readers and script operators. |
-| C++ | Partial | Function and global lookup support automatic demangling. The target's DWARF supports native pointer access, non-virtual bases, qualified names, scoped enums, references, `this` and `nullptr` comparisons. |
+| C++ | Partial | Select overloads by signature and use qualified names, non-virtual bases, scoped enums, references, `this` and `nullptr` comparisons. [Read-only libstdc++ operations](#read-only-c-operations) require a verified DWARF layout. |
 | Rust | Targeted | See [Rust value details](#rust-value-presentation). |
 
 Practical guidance:
 - Prefer C targets when you need the highest success rate for complex DWARF expressions.
 - GhostScope recognizes `DW_OP_form_tls_address`, which is used for both static and dynamic TLS. Runtime address resolution currently supports executable static TLS on x86_64 and AArch64; dynamic/shared-library TLS is not modeled yet.
-- For C++ strings and vectors, see [libstdc++ values](#libstdc-values).
+- For C++ smart pointers, strings and containers, see [libstdc++ values](#libstdc-values).
 - Rust support is determined from each target type's language, identity, and
   validated DWARF layout. A rustc release parsed from `DW_AT_producer` is only
   advisory metadata; it never establishes a private layout by itself.
@@ -457,9 +457,9 @@ print obj.field.items[i + 1];
 ```
 
 Tips:
-- `ptr.field` still auto-dereferences pointers when safe. `ptr->field` requires a native pointer and dereferences it once. Printing a pointer shows its address. Use `*ptr` to print its pointee.
-- In C++, a direct member hides inherited members of the same name. Select a non-virtual base with `obj.Base::field`, `ptr->Base::field` or `ptr->ns::Base::field`. If two bases declare `id`, use `print "{} {}", p->Left::id, p->Right::id;`. Ambiguous subobjects fail compilation. Virtual base offsets and overloaded `operator->` are unsupported. Bitfields can be read but have no separate address.
-- Array access: supported for arrays such as `arr[index]`, chain-tail `a.b.c[index]`, and array elements followed by member access such as `arr[index].field` or `a.b[index].c`, where `index` can be an integer literal or an integer expression such as `i + 1`. Address-of forms like `&arr[i]` and `&a.b.c[i]` can be printed as pointers, used as memory-format inputs (`{:x.N}`/`{:s.N}`), or passed to `memcmp`. Multi-dimensional arrays support mixed literal/expression indices (`matrix[i][2]`, `cube[i][j][k]`), member access (`obj.cells[i][j].field`), and address-of (`&matrix[i][j]`). Partial indexing (`matrix[i]`) prints a row; pointers to rows use the row size as their stride. Layout must be contiguous and row-major with zero-based bounds and known inner extents. Runtime-sized inner dimensions, explicit DWARF strides, and column-major layouts are unsupported. As with one-dimensional indexing, indices are not bounds-checked; keep them within the target array.
+- `ptr.field` still auto-dereferences pointers when safe. For a native pointer, `ptr->field` dereferences it once. C++ also supports `->` on verified `unique_ptr`, `shared_ptr` and `optional` objects. Printing a pointer shows its address. Use `*ptr` to print its pointee.
+- In C++, a direct member hides inherited members of the same name. Select a non-virtual base with `obj.Base::field`, `ptr->Base::field` or `ptr->ns::Base::field`. If two bases declare `id`, use `print "{} {}", p->Left::id, p->Right::id;`. Ambiguous subobjects fail compilation. Virtual base offsets and user-defined `operator->` implementations are unsupported. Bitfields can be read but have no separate address.
+- Array access: supported for arrays such as `arr[index]`, chain-tail `a.b.c[index]`, and array elements followed by member access such as `arr[index].field` or `a.b[index].c`, where `index` can be an integer literal or an integer expression such as `i + 1`. Address-of forms like `&arr[i]` and `&a.b.c[i]` can be printed as pointers, used as memory-format inputs (`{:x.N}`/`{:s.N}`), or passed to `memcmp`. Multi-dimensional arrays support mixed literal/expression indices (`matrix[i][2]`, `cube[i][j][k]`), member access (`obj.cells[i][j].field`), and address-of (`&matrix[i][j]`). Partial indexing (`matrix[i]`) prints a row; pointers to rows use the row size as their stride. Layout must be contiguous and row-major with zero-based bounds and known inner extents. Runtime-sized inner dimensions, explicit DWARF strides, and column-major layouts are unsupported. Native array and raw pointer indices are unchecked. The [libstdc++ sequence operations](#read-only-c-operations) check indices against the logical length.
 
 #### C++ names, objects and references
 
@@ -501,6 +501,40 @@ trace ns1::Foo::bar(int) {
 - The strings print as `"tiny" "a\0\xff"`. GhostScope reads `std::string` (new ABI) and `std::string_view` by byte length, including embedded zeros. Short and heap strings use the same read plan.
 - The vector prints as `[10, -20, 30]`. The last line prints 42 and the second element's address. The capture limit can truncate a display. Indexing uses the live length, so a valid index remains usable past the displayed prefix.
 - Out-of-range indices and inconsistent vector pointers produce an access error. If DWARF cannot prove the layout, ordinary printing can fall back to raw fields, and indexing is rejected. With Clang, try rebuilding with `-g -fstandalone-debug`. See [value diagnostics](value-diagnostics.md).
+
+#### Read-only C++ operations
+
+GhostScope uses DWARF to recognize the receiver and reads the target's memory. It never calls code in the target. For example, the C++20 test program prints `"/find" 3` and user ID `42` for this probe.
+
+```ghostscope
+trace api::Server::handle(const std::shared_ptr<api::Request>&) {
+    if request != nullptr && request->method == "POST" {
+        print "{} {}", request->url, request->headers.size();
+        if request->user.has_value() {
+            print request->user->id;
+        }
+    }
+}
+```
+
+| Verified libstdc++ type | Supported expressions |
+| --- | --- |
+| `unique_ptr`, `shared_ptr` | `get()`, `*p`, `p->field`, `== nullptr`, `!= nullptr`. Shared ownership also exposes `use_count()`. |
+| `weak_ptr`, `reference_wrapper` | `weak.use_count()`, `weak.expired()`, `ref.get().field`. A weak pointer cannot be locked or dereferenced. |
+| `optional`, `variant` | `opt.has_value()`, `opt.value()`, `*opt`, `opt->field`, `v.index()`. Printing selects the active payload. |
+| `pair`, `tuple` | `p.first`, `p.second`, `t.0`, `t.1` |
+| `string`, `string_view`, `vector`, `array`, `span`, `deque` | `size()`, `empty()`, `front()`, `back()`, `[i]`. Contiguous storage also supports `data()`, vectors support `capacity()` and strings support `length()`. |
+| `map`, `set`, `list`, `unordered_map`, `unordered_set` | Bounded display, `size()`, `empty()`. Hash iteration order is unspecified. |
+
+String `==` and `!=` compare lengths and then bytes, including embedded zeros. Either side may be a literal. Literals must fit `ebpf.compare_cap`. If equal runtime lengths exceed that limit, conditions and printed comparisons report `ExprError`. A displayed boolean accompanying that error is unreliable.
+
+For an engaged `optional<vector<T>>`, `opt->size()` performs the same checks as `(*opt).size()`. A valueless variant returns `size_t(-1)` from `index()`. For `array<T, 0>`, `data()` is null. A zero-length span preserves its supplied pointer.
+
+Printing a `std::variant` payload supports up to 32 alternatives. GhostScope checks the ordered template arguments in DWARF against the libstdc++ storage layout. If the type list is missing or the layout disagrees, GhostScope skips payload decoding. `index()` only requires a verified discriminator.
+
+A null dereference, missing optional payload, invalid index or empty `front()`/`back()` reports an access error. Test the precondition first with `&&`. You can take the address of a live element. A computed size or pointer result has no address.
+
+Nested displays such as `vector<string>`, `map<string, int>`, `vector<shared_ptr<Request>>` and `optional<vector<User>>` share a byte budget with their children. Smart pointers display the stored pointer. Fixed-size arrays, fixed-extent spans, deques and node containers display at most eight elements, possibly fewer under the capture limits. Each tree successor search can follow up to eight links. Depth exhaustion or an invalid link stops the read. Capture does not lock the container or extend object lifetimes.
 
 #### Explicit Casts
 

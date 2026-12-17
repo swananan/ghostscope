@@ -686,6 +686,23 @@ trace ns1::Foo::bar(int) {
 }
 
 #[tokio::test]
+async fn test_cpp_objects_arrow_reference_members() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "SHARED:{}:{}", api::shared_holder->number, (*api::shared_holder).number;
+    print "OPTIONAL:{}:{}", api::optional_holder->number, api::optional_holder.value().number;
+    if &api::shared_holder->number == &api::number && &api::optional_holder->number == &api::number {
+        print "SAME_ADDRESS";
+    }
+}
+"#,
+        &["SHARED:73:73", "OPTIONAL:73:73", "SAME_ADDRESS"],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn test_cpp_objects_empty_storage_observers() -> anyhow::Result<()> {
     check_cpp_objects(
         r#"
@@ -824,6 +841,23 @@ trace ns1::Foo::bar(int) {
 }
 
 #[tokio::test]
+async fn test_cpp_objects_print_literal_first_comparison() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "tiny" == ns1::short_text;
+    print "tiny" != ns1::short_text;
+}
+"#,
+        &[
+            r#"("tiny"==ns1::short_text) = true"#,
+            r#"("tiny"!=ns1::short_text) = false"#,
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn test_cpp_objects_print_comparison_reports_capture_limit() -> anyhow::Result<()> {
     check_cpp_objects(
         r#"
@@ -842,6 +876,8 @@ async fn test_cpp_objects_reject_unsafe_operations() -> anyhow::Result<()> {
     init();
     for (expr, diagnostic) in [
         ("api::ptr.reset()", "unsupported read-only operation"),
+        ("api::shared_holder->number == nullptr", "with a pointer"),
+        ("api::optional_holder->number == nullptr", "with a pointer"),
         ("api::weak->method", "weak_ptr"),
         ("api::weak->size()", "weak_ptr"),
         ("api::label.get().size()", "method receiver"),

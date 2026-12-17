@@ -43,9 +43,11 @@ current type list, formatting behavior, and nesting boundary.
 Qualify ambiguous fields with a base name such as `p->Left::id`. Virtual base
 offsets and invoking methods or overloaded operators are unsupported.
 [libstdc++ values](scripting.md#libstdc-values) require verified 64-bit layouts.
-The adapters cover new-ABI `std::string`, `std::string_view` and contiguous
-`std::vector<T>`. They exclude `vector<bool>`, libc++ and recursive formatting
-of container elements. Lookup does not expand `using` directives, instantiate
+The [read-only operations](scripting.md#read-only-c-operations) interpret
+verified libstdc++ fields, including new-ABI strings. They exclude
+`vector<bool>`, libc++, arbitrary methods, associative lookup and weak-pointer
+locking. Nested displays share a capture budget. Reads of changing objects
+may be inconsistent. Lookup does not expand `using` directives, instantiate
 templates or perform implicit conversions. References require a recoverable 64-bit
 object address. GCC can split an object into scalars and emit only
 `DW_OP_GNU_parameter_ref`, leaving the receiver or reference address unavailable.
