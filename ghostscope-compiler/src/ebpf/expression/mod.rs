@@ -478,96 +478,22 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     binary_plan.integer_semantics,
                 )
             }
-            Expr::MemberAccess(_, _) | Expr::TupleAccess(_, _) => {
-                // Use unified DWARF expression compilation
-                self.compile_dwarf_expression(expr)
-            }
-            Expr::PointerDeref(_) => {
-                // Use unified DWARF expression compilation
-                self.compile_dwarf_expression(expr)
-            }
+            Expr::MemberAccess(..)
+            | Expr::TupleAccess(..)
+            | Expr::PointerDeref(_)
+            | Expr::ArrayAccess(..) => self.compile_dwarf_expression(expr),
             Expr::AddressOf(inner) => {
-                // Address-of computes runtime addresses using the module origin carried by the plan.
-                // Transparently support alias variables: &alias -> address of aliased DWARF expression
-                let target_inner: &Expr = if let Expr::Variable(var_name) = inner.as_ref() {
-                    if self.alias_variable_exists(var_name) {
-                        // Use the aliased target expression (by-value) and query DWARF on it
-                        let aliased = self
-                            .get_alias_variable(var_name)
-                            .expect("alias existence just checked");
-                        let var =
-                            self.query_dwarf_for_complex_expr(&aliased)?
-                                .ok_or_else(|| {
-                                    super::context::CodeGenError::TypeError(
-                                        "cannot take address of unresolved expression".to_string(),
-                                    )
-                                })?;
-                        let pc_address = self.get_compile_time_context()?.pc_address;
-                        match self.variable_read_plan_to_runtime_address(&var, pc_address, None) {
-                            Ok(address) => {
-                                let ptr_ty = self.context.ptr_type(AddressSpace::default());
-                                let as_ptr = self
-                                    .builder
-                                    .build_int_to_ptr(address.value, ptr_ty, "addr_as_ptr")
-                                    .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                                return Ok(as_ptr.into());
-                            }
-                            Err(_) => {
-                                return Err(super::context::CodeGenError::TypeError(
-                                    "cannot take address of rvalue".to_string(),
-                                ));
-                            }
-                        }
-                    } else {
-                        inner.as_ref()
-                    }
-                } else {
-                    inner.as_ref()
-                };
-
-                if let Some(lvalue) = self.dynamic_lvalue_address_and_type(target_inner)? {
-                    let ptr_ty = self.context.ptr_type(AddressSpace::default());
-                    let as_ptr = self
-                        .builder
-                        .build_int_to_ptr(lvalue.address.value, ptr_ty, "addr_as_ptr")
-                        .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                    return Ok(as_ptr.into());
-                }
-
-                let var = self
-                    .query_dwarf_for_complex_expr(target_inner)?
-                    .ok_or_else(|| {
-                        super::context::CodeGenError::TypeError(
-                            "cannot take address of unresolved expression".to_string(),
-                        )
-                    })?;
-                let pc_address = self.get_compile_time_context()?.pc_address;
-                match self.variable_read_plan_to_runtime_address(&var, pc_address, None) {
-                    Ok(address) => {
-                        let ptr_ty = self.context.ptr_type(AddressSpace::default());
-                        let as_ptr = self
-                            .builder
-                            .build_int_to_ptr(address.value, ptr_ty, "addr_as_ptr")
-                            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                        Ok(as_ptr.into())
-                    }
-                    Err(_) => Err(super::context::CodeGenError::TypeError(
-                        "cannot take address of rvalue".to_string(),
-                    )),
-                }
-            }
-            Expr::ArrayAccess(_, _) => {
-                // Use unified DWARF expression compilation
-                self.compile_dwarf_expression(expr)
+                let address = self.address_of_expr(inner)?;
+                let ptr_ty = self.context.ptr_type(AddressSpace::default());
+                self.builder
+                    .build_int_to_ptr(address.value, ptr_ty, "addr_as_ptr")
+                    .map(Into::into)
+                    .map_err(|e| CodeGenError::Builder(e.to_string()))
             }
             Expr::Cast {
                 expr: inner,
                 target_type,
             } => self.compile_cast_expr_value(inner, target_type),
-            Expr::ChainAccess(_) => {
-                // Use unified DWARF expression compilation
-                self.compile_dwarf_expression(expr)
-            }
         }
     }
 }

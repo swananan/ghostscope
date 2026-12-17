@@ -159,7 +159,7 @@ GhostScope's script syntax is source-language agnostic, but real-world support d
 | Source language | Support level | What to expect |
 | --- | --- | --- |
 | C | Best | This is the primary target. Plain locals, globals, x86_64 executable static thread-local variables, pointers, arrays, structs, enums, and C strings map most directly to the current DWARF readers and script operators. |
-| C++ | Limited | Automatic demangling is supported for function names in `trace ...` patterns and for global/static variable lookup. Beyond name resolution, most C++-specific language features are not modeled yet, so the best results come from simple, C-like layouts and scalar fields. |
+| C++ | Partial | Function and global lookup support automatic demangling. Native pointer access with `->`, non-virtual inheritance and explicit base qualification use the target's DWARF. |
 | Rust | Targeted | See [Rust value details](#rust-value-presentation). |
 
 Practical guidance:
@@ -454,10 +454,8 @@ print obj.field.items[i + 1];
 ```
 
 Tips:
-- Auto-dereference is supported for member access on locals, parameters, and
-  globals. You do not need to write `*ptr` or `->`; when safe, pointers are
-  read and dereferenced automatically. Printing a pointer itself still uses
-  pointer presentation, so use `*ptr` to print its pointee.
+- `ptr.field` still auto-dereferences pointers when safe. `ptr->field` requires a native pointer and dereferences it once. Printing a pointer shows its address. Use `*ptr` to print its pointee.
+- In C++, a direct member hides inherited members of the same name. Select a non-virtual base with `obj.Base::field`, `ptr->Base::field` or `ptr->ns::Base::field`. If two bases declare `id`, use `print "{} {}", p->Left::id, p->Right::id;`. Ambiguous subobjects fail compilation. Virtual base offsets and overloaded `operator->` are unsupported. Bitfields can be read but have no separate address.
 - Array access: supported for arrays such as `arr[index]`, chain-tail `a.b.c[index]`, and array elements followed by member access such as `arr[index].field` or `a.b[index].c`, where `index` can be an integer literal or an integer expression such as `i + 1`. Address-of forms like `&arr[i]` and `&a.b.c[i]` can be printed as pointers, used as memory-format inputs (`{:x.N}`/`{:s.N}`), or passed to `memcmp`. Multi-dimensional arrays support mixed literal/expression indices (`matrix[i][2]`, `cube[i][j][k]`), member access (`obj.cells[i][j].field`), and address-of (`&matrix[i][j]`). Partial indexing (`matrix[i]`) prints a row; pointers to rows use the row size as their stride. Layout must be contiguous and row-major with zero-based bounds and known inner extents. Runtime-sized inner dimensions, explicit DWARF strides, and column-major layouts are unsupported. As with one-dimensional indexing, indices are not bounds-checked; keep them within the target array.
 
 #### Explicit Casts

@@ -29,7 +29,7 @@ trace foo {
     assert!(matches!(
         &body[0],
         Statement::Print(PrintStatement::ComplexVariable(Expr::MemberAccess(obj, field)))
-            if field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
+            if field.field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
     ));
     assert!(matches!(
         &body[1],
@@ -48,7 +48,7 @@ trace foo {
             if matches!(
                 inner.as_ref(),
                 Expr::MemberAccess(obj, field)
-                    if field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
+                    if field.field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
             )
     ));
 }
@@ -73,7 +73,7 @@ trace foo {
     assert!(matches!(
         &body[1],
         Statement::Print(PrintStatement::ComplexVariable(Expr::MemberAccess(base, field)))
-            if field == "value"
+            if field.field == "value"
                 && matches!(
                     base.as_ref(),
                     Expr::TupleAccess(tuple, 1)
@@ -1377,7 +1377,7 @@ foobarbaz {
 
 #[test]
 fn parse_error_ignores_commas_in_line_comments() {
-    let s = "trace foo {\n    // explain the output, including ignored words\n    print somevalue -> other;\n}";
+    let s = "trace foo {\n    // explain the output, including ignored words\n    print somevalue -@ other;\n}";
     let r = parse(s);
     match r {
         Err(err @ ParseError::Pest(_)) => {
@@ -1387,7 +1387,7 @@ fn parse_error_ignores_commas_in_line_comments() {
                 "unexpected error location: {msg}"
             );
         }
-        other => panic!("expected Pest error at '->', got {other:?}"),
+        other => panic!("expected Pest error at '@', got {other:?}"),
     }
 }
 
@@ -1401,5 +1401,67 @@ fn parse_unknown_keyword_after_trace_path_with_double_slash() {
             assert!(msg.contains("Did you mean 'print'"), "{msg}");
         }
         other => panic!("expected friendly SyntaxError after trace path, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_qualified_members_with_unary_and_index_operators() {
+    use crate::script::MemberOp;
+    let script =
+        "trace foo { print &p->ns::Base::entries[i + 1].id; print (*p).Base::id; print *p->next; }";
+    let program = parse(script).unwrap();
+    let Statement::TracePoint { body, .. } = &program.statements[0] else {
+        panic!()
+    };
+    let Statement::Print(PrintStatement::ComplexVariable(Expr::AddressOf(addr))) = &body[0] else {
+        panic!()
+    };
+    let Expr::MemberAccess(array, id) = addr.as_ref() else {
+        panic!()
+    };
+    assert_eq!(id.op, MemberOp::Dot);
+    assert_eq!(id.field, "id");
+    let Expr::ArrayAccess(entries, index) = array.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(
+        index.as_ref(),
+        Expr::BinaryOp {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+    let Expr::MemberAccess(base, member) = entries.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(base.as_ref(), Expr::Variable(name) if name=="p"));
+    assert_eq!(member.op, MemberOp::Arrow);
+    assert_eq!(member.qualifier, ["ns", "Base"]);
+    assert_eq!(member.field, "entries");
+    assert_eq!(&script[member.span.clone().unwrap()], "->ns::Base::entries");
+    assert!(
+        matches!(&body[1],Statement::Print(PrintStatement::ComplexVariable(Expr::MemberAccess(base, member)))
+        if member.op == MemberOp::Dot && member.qualifier == ["Base"] && matches!(base.as_ref(),Expr::PointerDeref(_)))
+    );
+    assert!(
+        matches!(&body[2],Statement::Print(PrintStatement::ComplexVariable(Expr::PointerDeref(base)))
+        if matches!(base.as_ref(), Expr::MemberAccess(_, member) if member.op == MemberOp::Arrow))
+    );
+}
+
+#[test]
+fn reject_malformed_member_suffixes() {
+    for expr in [
+        "p->",
+        "p->0",
+        "p.0::field",
+        "p->Base::",
+        "p->::field",
+        "p - > x",
+    ] {
+        assert!(
+            parse(&format!("trace foo {{ print {expr}; }}")).is_err(),
+            "{expr}"
+        );
     }
 }

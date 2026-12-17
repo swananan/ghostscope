@@ -1005,6 +1005,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             // 4) AddressOf: return AddressValue (pointer payload will be produced)
             E::AddressOf(inner) => {
                 if let Some(lvalue) = self.dynamic_lvalue_address_and_type(inner)? {
+                    crate::sema::check_addressable_type(&lvalue.type_info.resolved_type.summary)
+                        .map_err(CodeGenError::TypeError)?;
                     let ptr_ty = ghostscope_dwarf::TypeInfo::PointerType {
                         target_type: Box::new(lvalue.type_info.resolved_type.summary),
                         size: 8,
@@ -1030,6 +1032,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 let inner_ty = materialized.dwarf_type.as_ref().ok_or_else(|| {
                     CodeGenError::DwarfError("Expression has no DWARF type information".to_string())
                 })?;
+                crate::sema::check_addressable_type(inner_ty).map_err(CodeGenError::TypeError)?;
                 let ptr_ty = ghostscope_dwarf::TypeInfo::PointerType {
                     target_type: Box::new(inner_ty.clone()),
                     size: 8,
@@ -1072,65 +1075,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             expr @ (E::MemberAccess(_, _)
             | E::TupleAccess(_, _)
             | E::ArrayAccess(_, _)
-            | E::PointerDeref(_)
-            | E::ChainAccess(_)) => {
+            | E::PointerDeref(_)) => {
                 if let Some(lvalue) = self.dynamic_lvalue_address_and_type(expr)? {
                     return self.complex_arg_from_dynamic_lvalue(expr, lvalue);
-                }
-
-                if let E::ArrayAccess(array_expr, index_expr) = expr {
-                    if let Some((BasicValueEnum::IntValue(value), _element_type)) =
-                        self.compile_dynamic_array_access_value(array_expr, index_expr)?
-                    {
-                        let bitw = value.get_type().get_bit_width();
-                        let (kind, byte_len) = if bitw == 1 {
-                            (TypeKind::Bool, 1)
-                        } else if bitw <= 8 {
-                            (TypeKind::I8, 1)
-                        } else if bitw <= 16 {
-                            (TypeKind::I16, 2)
-                        } else if bitw <= 32 {
-                            (TypeKind::I32, 4)
-                        } else {
-                            (TypeKind::I64, 8)
-                        };
-                        return Ok(ComplexArg {
-                            var_name_index: self
-                                .trace_context
-                                .add_variable_name(self.expr_to_name(expr))?,
-                            type_index: self.add_synthesized_type_index_for_kind(kind)?,
-                            access_path: Vec::new(),
-                            data_len: byte_len,
-                            source: ComplexArgSource::ComputedInt { value, byte_len },
-                        });
-                    }
-                }
-                if let E::MemberAccess(obj_expr, field) = expr {
-                    if let Some((BasicValueEnum::IntValue(value), _member_type)) =
-                        self.compile_dynamic_member_access_value(obj_expr, field)?
-                    {
-                        let bitw = value.get_type().get_bit_width();
-                        let (kind, byte_len) = if bitw == 1 {
-                            (TypeKind::Bool, 1)
-                        } else if bitw <= 8 {
-                            (TypeKind::I8, 1)
-                        } else if bitw <= 16 {
-                            (TypeKind::I16, 2)
-                        } else if bitw <= 32 {
-                            (TypeKind::I32, 4)
-                        } else {
-                            (TypeKind::I64, 8)
-                        };
-                        return Ok(ComplexArg {
-                            var_name_index: self
-                                .trace_context
-                                .add_variable_name(self.expr_to_name(expr))?,
-                            type_index: self.add_synthesized_type_index_for_kind(kind)?,
-                            access_path: Vec::new(),
-                            data_len: byte_len,
-                            source: ComplexArgSource::ComputedInt { value, byte_len },
-                        });
-                    }
                 }
 
                 let plan = self
@@ -1458,7 +1405,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         fn inner(e: &E) -> String {
             match e {
                 E::Variable(s) => s.clone(),
-                E::MemberAccess(obj, field) => format!("{}.{field}", inner(obj)),
+                E::MemberAccess(obj, field) => format!("{}{field}", inner(obj)),
                 E::TupleAccess(obj, index) => format!("{}.{index}", inner(obj)),
                 E::ArrayAccess(arr, idx) => format!("{}[{}]", inner(arr), inner(idx)),
                 E::PointerDeref(p) => format!("*{}", inner(p)),
@@ -1466,7 +1413,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 E::Cast { expr, target_type } => {
                     format!("cast({}, \"{}\")", inner(expr), target_type)
                 }
-                E::ChainAccess(v) => v.join("."),
                 E::Int(v) => v.to_string(),
                 E::String(s) => format!("\"{s}\""),
                 E::Float(v) => format!("{v}"),
@@ -1545,7 +1491,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             | E::String(_)
             | E::Bool(_)
             | E::Variable(_)
-            | E::ChainAccess(_)
             | E::SpecialVar(_) => false,
         }
     }

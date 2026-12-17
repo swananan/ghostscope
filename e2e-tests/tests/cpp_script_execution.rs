@@ -375,3 +375,97 @@ trace add {
     assert!(!sv_vals.is_empty(), "Expected static member value.");
     Ok(())
 }
+
+#[tokio::test]
+async fn test_cpp_qualified_base_members() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    let script = format!(
+        r#"
+trace {}:{CPP_AMBIGUOUS_INHERITED_MEMBER_TRACE_LINE} {{
+    let i = 0;
+    let p = &d[i];
+    let right = &d->RightBase::conflict;
+    print "ALIASES:{{}}:{{}}:{{}}", p->LeftBase::conflict, *right, (d + 0)->RightBase::conflict;
+    print "BASE:{{}}:{{}}", d->LeftBase::conflict, d->ns1::RightBase::conflict;
+    if d->RightBase::code == 23 && d[i].RightBase::code == 23 {{
+        print "BITFIELDS_OK";
+    }}
+    if d->RightBase::conflict == 555 {{
+        print "DYNAMIC:{{}}", d[i].RightBase::conflict;
+        if &d->LeftBase::conflict == &(*d).LeftBase::conflict &&
+           &d->LeftBase::conflict != &d->RightBase::conflict {{
+            print "ADDRESSES_OK";
+        }}
+    }}
+}}
+"#,
+        source.display()
+    );
+    let compiled = compile_cpp_complex_script(&script).await?;
+    assert!(
+        !compiled.uprobe_configs.is_empty(),
+        "{:?}",
+        compiled.failed_targets
+    );
+    let target = spawn_cpp_complex_program().await?;
+    let (code, stdout, stderr) = run_ghostscope_with_script_for_target(&script, 4, &target).await?;
+    target.terminate().await?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for expected in [
+        "BASE:444:555",
+        "DYNAMIC:555",
+        "ADDRESSES_OK",
+        "ALIASES:444:555:555",
+        "BITFIELDS_OK",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected}: {stdout} {stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_invalid_member_selectors() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    for (expr, expected) in [
+        ("d->conflict", "Ambiguous member 'conflict'"),
+        ("d->Missing::conflict", "is not a base"),
+        ("d->other::LeftBase::conflict", "is not a base"),
+        ("(*d)->LeftBase::conflict", "requires a pointer"),
+        ("d->LeftBase::missing", "Unknown member"),
+        ("&d->RightBase::code", "address of a bitfield"),
+        (
+            "(&d)->LeftBase::conflict",
+            "cannot dereference a pointer twice",
+        ),
+    ] {
+        let script = format!(
+            "trace {}:{CPP_AMBIGUOUS_INHERITED_MEMBER_TRACE_LINE} {{ print {expr}; }}",
+            source.display()
+        );
+        let error = match compile_cpp_complex_script(&script).await {
+            Ok(compiled) => {
+                assert!(
+                    compiled.uprobe_configs.is_empty(),
+                    "unexpected success for {expr}"
+                );
+                format!("{:?}", compiled.failed_targets)
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(expected), "{expr}: {error}");
+        if expr == "d->conflict" {
+            assert!(
+                error.contains("LeftBase::conflict") && error.contains("RightBase::conflict"),
+                "{error}"
+            );
+        }
+    }
+    Ok(())
+}

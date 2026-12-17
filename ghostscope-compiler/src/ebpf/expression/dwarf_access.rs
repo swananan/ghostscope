@@ -7,7 +7,6 @@ use ghostscope_dwarf::{
     VariableAccessSegment, VariableReadPlan,
 };
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
-use inkwell::AddressSpace;
 use std::path::{Path, PathBuf};
 use tracing::debug;
 
@@ -19,7 +18,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         field: &str,
     ) -> Result<BasicValueEnum<'ctx>> {
         // Create a MemberAccess expression and use the unified DWARF compilation
-        let member_access_expr = Expr::MemberAccess(Box::new(obj_expr.clone()), field.to_string());
+        let member_access_expr = Expr::MemberAccess(Box::new(obj_expr.clone()), field.into());
         self.compile_dwarf_expression(&member_access_expr)
     }
 
@@ -36,23 +35,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         array_expr: &Expr,
         index_expr: &Expr,
     ) -> Result<BasicValueEnum<'ctx>> {
-        if let Some((value, _element_type)) =
-            self.compile_dynamic_array_access_value(array_expr, index_expr)?
-        {
-            return Ok(value);
-        }
-
         // Create an ArrayAccess expression and use the unified DWARF compilation
         let array_access_expr =
             Expr::ArrayAccess(Box::new(array_expr.clone()), Box::new(index_expr.clone()));
         self.compile_dwarf_expression(&array_access_expr)
-    }
-
-    /// Compile chain access (person.name.first)
-    pub fn compile_chain_access(&mut self, chain: &[String]) -> Result<BasicValueEnum<'ctx>> {
-        // Create a ChainAccess expression and use the unified DWARF compilation
-        let chain_access_expr = Expr::ChainAccess(chain.to_vec());
-        self.compile_dwarf_expression(&chain_access_expr)
     }
 
     /// Unified DWARF expression compilation
@@ -73,28 +59,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             return self.compile_cast_expr_value(inner, target_type);
         }
 
-        if let crate::script::Expr::ArrayAccess(array_expr, index_expr) = expr {
-            if let Some((value, _element_type)) =
-                self.compile_dynamic_array_access_value(array_expr, index_expr)?
-            {
-                return Ok(value);
-            }
-        }
-        if let crate::script::Expr::MemberAccess(obj_expr, field) = expr {
-            if let Some((value, _member_type)) =
-                self.compile_dynamic_member_access_value(obj_expr, field)?
-            {
-                return Ok(value);
-            }
-        }
-        if let crate::script::Expr::TupleAccess(obj_expr, index) = expr {
-            if let Some((value, _member_type)) =
-                self.compile_dynamic_tuple_access_value(obj_expr, *index)?
-            {
-                return Ok(value);
-            }
-        }
-        if matches!(expr, crate::script::Expr::PointerDeref(_)) {
+        if matches!(
+            expr,
+            Expr::ArrayAccess(..)
+                | Expr::MemberAccess(..)
+                | Expr::TupleAccess(..)
+                | Expr::PointerDeref(_)
+        ) {
             if let Some(lvalue) = self.dynamic_lvalue_address_and_type(expr)? {
                 return self.read_dynamic_address_value(
                     lvalue.address,
@@ -127,90 +98,88 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         self.variable_materialization_to_llvm_value(&materialized, compile_context.pc_address, None)
     }
 
-    pub(in crate::ebpf) fn compile_dynamic_array_access_value(
+    fn emit_bound_access(
         &mut self,
-        array_expr: &Expr,
-        index_expr: &Expr,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, DwarfType)>> {
-        let Some(element_lvalue) =
-            self.compile_dynamic_array_element_address(array_expr, index_expr)?
-        else {
-            return Ok(None);
+        bound: crate::sema::BoundAccess,
+    ) -> Result<DynamicLvalue<'ctx>> {
+        use crate::sema::BoundStep;
+        let pc = self.get_compile_time_context()?.pc_address;
+        let status = if self.condition_context_active {
+            Some(self.get_or_create_cond_error_slot()?)
+        } else {
+            None
         };
-
-        let value = self.read_dynamic_address_value(
-            element_lvalue.address,
-            &element_lvalue.type_info.resolved_type.summary,
-        )?;
-        Ok(Some((
-            value,
-            element_lvalue.type_info.resolved_type.summary,
-        )))
-    }
-
-    pub(in crate::ebpf) fn compile_dynamic_member_access_value(
-        &mut self,
-        obj_expr: &Expr,
-        field: &str,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, DwarfType)>> {
-        let Some(object_lvalue) = self.dynamic_lvalue_address_and_type(obj_expr)? else {
-            return Ok(None);
+        let mut address = if matches!(
+            bound
+                .prefix
+                .dwarf_type
+                .as_ref()
+                .map(ghostscope_dwarf::strip_type_aliases),
+            Some(DwarfType::PointerType { .. })
+        ) {
+            let value = self.variable_read_plan_to_llvm_value(&bound.prefix, pc, status)?;
+            self.compiled_pointer_value_to_runtime_address(
+                value,
+                "array_base_int",
+                "array_base_ptr",
+                "expected an array base pointer",
+            )?
+        } else {
+            self.variable_read_plan_to_runtime_address(&bound.prefix, pc, status)?
         };
-
-        let Some(element_lvalue) = self.dynamic_member_base_address_and_type(object_lvalue)? else {
-            return Ok(None);
-        };
-        let projection = self.project_dynamic_type(
-            &element_lvalue.type_info,
-            &VariableAccessSegment::Field(field.to_string()),
-        )?;
-        let TypeProjectionLayout::Member {
-            offset: member_offset,
-        } = projection.layout
-        else {
-            return Err(CodeGenError::DwarfError(
-                "member projection did not produce a member layout".to_string(),
-            ));
-        };
-        let member_type_info = self.dynamic_type_info(
-            projection.resolved_type,
-            element_lvalue.type_info.type_module_path,
-        );
-
-        let member_offset = self.context.i64_type().const_int(member_offset, false);
-        let member_address = self
-            .builder
-            .build_int_add(
-                element_lvalue.address.value,
-                member_offset,
-                "dynamic_member_address",
-            )
-            .map_err(|err| CodeGenError::Builder(err.to_string()))?;
-        let value = self.read_dynamic_address_value(
-            element_lvalue.address.with_value(member_address),
-            &member_type_info.resolved_type.summary,
-        )?;
-        Ok(Some((value, member_type_info.resolved_type.summary)))
-    }
-
-    pub(in crate::ebpf) fn compile_dynamic_tuple_access_value(
-        &mut self,
-        obj_expr: &Expr,
-        index: u32,
-    ) -> Result<Option<(BasicValueEnum<'ctx>, DwarfType)>> {
-        let tuple_expr = Expr::TupleAccess(Box::new(obj_expr.clone()), index);
-        let Some(member_lvalue) = self.dynamic_lvalue_address_and_type(&tuple_expr)? else {
-            return Ok(None);
-        };
-        let member_type = member_lvalue.type_info.resolved_type.summary;
-        let value = self.read_dynamic_address_value(member_lvalue.address, &member_type)?;
-        Ok(Some((value, member_type)))
+        for step in bound.steps {
+            let offset = match step {
+                BoundStep::LoadPointer(ty) => {
+                    let value = self.read_dynamic_address_value(address, &ty)?;
+                    address = self.compiled_pointer_value_to_runtime_address(
+                        value,
+                        "access_pointer_int",
+                        "access_pointer_ptr",
+                        "expected an object pointer",
+                    )?;
+                    continue;
+                }
+                BoundStep::Offset(offset) => self.context.i64_type().const_int(offset, false),
+                BoundStep::Index { index, stride } => {
+                    self.compile_element_offset(&index, 0, stride)?
+                }
+            };
+            let value = self
+                .builder
+                .build_int_add(address.value, offset, "access_address")
+                .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+            address = address.with_value(value);
+        }
+        Ok(DynamicLvalue {
+            address,
+            type_info: self.dynamic_type_info(bound.result, bound.prefix.module_path),
+        })
     }
 
     pub(in crate::ebpf) fn dynamic_lvalue_address_and_type(
         &mut self,
         expr: &Expr,
     ) -> Result<Option<DynamicLvalue<'ctx>>> {
+        if matches!(
+            expr,
+            Expr::MemberAccess(..)
+                | Expr::TupleAccess(..)
+                | Expr::ArrayAccess(..)
+                | Expr::PointerDeref(_)
+        ) {
+            let expanded = self.expand_dwarf_aliases(expr)?;
+            if let Some(access) =
+                crate::sema::Access::from_expr(&expanded).map_err(CodeGenError::TypeError)?
+            {
+                if !access.is_dynamic() || self.variable_exists(&access.root) {
+                    return Ok(None);
+                }
+                let bound = self.bind_dynamic_access(access)?.ok_or_else(|| {
+                    CodeGenError::VariableNotFound(Self::expr_to_debug_string(expr))
+                })?;
+                return self.emit_bound_access(bound).map(Some);
+            }
+        }
         if let Expr::Variable(name) = expr {
             if self.alias_variable_exists(name) {
                 let expanded = self.expand_alias_variable_expr(expr)?;
@@ -267,83 +236,62 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             }));
         }
 
-        if let Expr::MemberAccess(obj_expr, field) = expr {
-            let Some(object_lvalue) = self.dynamic_lvalue_address_and_type(obj_expr)? else {
-                return Ok(None);
-            };
-            let Some(base_lvalue) = self.dynamic_member_base_address_and_type(object_lvalue)?
-            else {
-                return Ok(None);
-            };
-            let projection = self.project_dynamic_type(
-                &base_lvalue.type_info,
-                &VariableAccessSegment::Field(field.clone()),
-            )?;
-            let TypeProjectionLayout::Member {
-                offset: member_offset,
-            } = projection.layout
-            else {
-                return Err(CodeGenError::DwarfError(
-                    "member projection did not produce a member layout".to_string(),
-                ));
-            };
-            let member_offset = self.context.i64_type().const_int(member_offset, false);
-            let member_address = self
-                .builder
-                .build_int_add(
-                    base_lvalue.address.value,
-                    member_offset,
-                    "dynamic_member_lvalue_address",
-                )
-                .map_err(|err| CodeGenError::Builder(err.to_string()))?;
-            return Ok(Some(DynamicLvalue {
-                address: base_lvalue.address.with_value(member_address),
-                type_info: self.dynamic_type_info(
-                    projection.resolved_type,
-                    base_lvalue.type_info.type_module_path,
-                ),
-            }));
-        }
-
-        if let Expr::TupleAccess(obj_expr, index) = expr {
-            let Some(object_lvalue) = self.dynamic_lvalue_address_and_type(obj_expr)? else {
-                return Ok(None);
-            };
-            let Some(base_lvalue) = self.dynamic_member_base_address_and_type(object_lvalue)?
-            else {
-                return Ok(None);
-            };
-            let projection = self.project_dynamic_type(
-                &base_lvalue.type_info,
-                &VariableAccessSegment::TupleIndex(*index),
-            )?;
-            let TypeProjectionLayout::Member {
-                offset: member_offset,
-            } = projection.layout
-            else {
-                return Err(CodeGenError::DwarfError(
-                    "tuple projection did not produce a member layout".to_string(),
-                ));
-            };
-            let member_offset = self.context.i64_type().const_int(member_offset, false);
-            let member_address = self
-                .builder
-                .build_int_add(
-                    base_lvalue.address.value,
-                    member_offset,
-                    "dynamic_tuple_lvalue_address",
-                )
-                .map_err(|err| CodeGenError::Builder(err.to_string()))?;
-            return Ok(Some(DynamicLvalue {
-                address: base_lvalue.address.with_value(member_address),
-                type_info: self.dynamic_type_info(
-                    projection.resolved_type,
-                    base_lvalue.type_info.type_module_path,
-                ),
-            }));
-        }
-
-        Ok(None)
+        let (obj_expr, segment) = match expr {
+            Expr::MemberAccess(obj, selector) => (obj, selector.segment()),
+            Expr::TupleAccess(obj, index) => (obj, VariableAccessSegment::TupleIndex(*index)),
+            _ => return Ok(None),
+        };
+        let Some(object_lvalue) = self.dynamic_lvalue_address_and_type(obj_expr)? else {
+            return Ok(None);
+        };
+        // Casts and pointer arithmetic already materialize the pointee address.
+        let expanded = self.expand_alias_variable_expr(obj_expr)?;
+        let projected_pointer = match &expanded {
+            Expr::Cast { target_type, .. } => matches!(
+                ghostscope_dwarf::strip_type_aliases(&self.resolve_cast_target_type(target_type)?),
+                DwarfType::PointerType { .. }
+            ),
+            Expr::BinaryOp { .. } => true,
+            _ => false,
+        };
+        let pointer = matches!(
+            ghostscope_dwarf::strip_type_aliases(&object_lvalue.type_info.resolved_type.summary),
+            DwarfType::PointerType { .. }
+        );
+        let member = segment
+            .on_record(pointer || projected_pointer)
+            .map_err(|e| CodeGenError::TypeError(e.to_string()))?;
+        let base_lvalue = if projected_pointer {
+            object_lvalue
+        } else {
+            self.dynamic_member_base_address_and_type(object_lvalue)?
+                .ok_or_else(|| CodeGenError::TypeError("member access requires a record".into()))?
+        };
+        let projection = self.project_dynamic_type(&base_lvalue.type_info, &member)?;
+        let TypeProjectionLayout::Member {
+            offset: member_offset,
+        } = projection.layout
+        else {
+            return Err(CodeGenError::DwarfError(
+                "member projection did not produce a member layout".to_string(),
+            ));
+        };
+        let member_offset = self.context.i64_type().const_int(member_offset, false);
+        let member_address = self
+            .builder
+            .build_int_add(
+                base_lvalue.address.value,
+                member_offset,
+                "dynamic_member_lvalue_address",
+            )
+            .map_err(|err| CodeGenError::Builder(err.to_string()))?;
+        Ok(Some(DynamicLvalue {
+            address: base_lvalue.address.with_value(member_address),
+            type_info: self.dynamic_type_info(
+                projection.resolved_type,
+                base_lvalue.type_info.type_module_path,
+            ),
+        }))
     }
 
     fn dynamic_member_base_address_and_type(
@@ -500,7 +448,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         array_expr: &Expr,
         index_expr: &Expr,
     ) -> Result<Option<DynamicLvalue<'ctx>>> {
-        let literal_index = Self::integer_literal_value(index_expr);
+        let literal_index = crate::sema::integer_literal_value(index_expr);
         let expanded_array_expr = self.expand_alias_variable_expr(array_expr)?;
         let has_dynamic_base =
             self.expands_to_nonliteral_pointer_arithmetic(&expanded_array_expr)?;
@@ -509,7 +457,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         if literal_index.is_some()
             && !has_dynamic_base
             && cast_base.is_none()
-            && Self::access_path_from_expr(&expanded_array_expr)?.is_some()
+            && crate::sema::access_path_from_expr(&expanded_array_expr)
+                .map_err(CodeGenError::TypeError)?
+                .is_some()
         {
             return Ok(None);
         }
@@ -602,7 +552,30 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             }
         };
 
-        let index_value = if let Some(index) = literal_index {
+        let byte_offset =
+            self.compile_element_offset(index_expr, static_index, element_info.stride)?;
+        let element_address = self
+            .builder
+            .build_int_add(
+                base_address.value,
+                byte_offset,
+                "dynamic_array_element_address",
+            )
+            .map_err(|err| CodeGenError::Builder(err.to_string()))?;
+
+        Ok(Some(DynamicLvalue {
+            address: base_address.with_value(element_address),
+            type_info: element_info.type_info,
+        }))
+    }
+
+    fn compile_element_offset(
+        &mut self,
+        index_expr: &Expr,
+        static_index: i64,
+        stride: u64,
+    ) -> Result<IntValue<'ctx>> {
+        let index_value = if let Some(index) = crate::sema::integer_literal_value(index_expr) {
             self.context.i64_type().const_int(index as u64, true)
         } else {
             match self.compile_expr(index_expr)? {
@@ -628,27 +601,12 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 )
                 .map_err(|err| CodeGenError::Builder(err.to_string()))?
         };
-        let stride_value = self
-            .context
-            .i64_type()
-            .const_int(element_info.stride, false);
+        let stride_value = self.context.i64_type().const_int(stride, false);
         let byte_offset = self
             .builder
             .build_int_mul(index_value, stride_value, "dynamic_array_byte_offset")
             .map_err(|err| CodeGenError::Builder(err.to_string()))?;
-        let element_address = self
-            .builder
-            .build_int_add(
-                base_address.value,
-                byte_offset,
-                "dynamic_array_element_address",
-            )
-            .map_err(|err| CodeGenError::Builder(err.to_string()))?;
-
-        Ok(Some(DynamicLvalue {
-            address: base_address.with_value(element_address),
-            type_info: element_info.type_info,
-        }))
+        Ok(byte_offset)
     }
 
     fn indexable_element_type_and_stride(
@@ -730,22 +688,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         address: RuntimeAddress<'ctx>,
         dwarf_type: &DwarfType,
     ) -> Result<BasicValueEnum<'ctx>> {
-        if ghostscope_dwarf::is_aggregate_type(dwarf_type) {
-            let ptr_ty = self.context.ptr_type(AddressSpace::default());
-            let as_ptr = self
-                .builder
-                .build_int_to_ptr(address.value, ptr_ty, "dynamic_aggregate_ptr")
-                .map_err(|err| CodeGenError::Builder(err.to_string()))?;
-            return Ok(as_ptr.into());
-        }
-
-        let access_size = self.dwarf_type_to_memory_access_size(dwarf_type);
-        let value = if self.condition_context_active {
-            self.generate_memory_read_with_status(address, access_size)?
-        } else {
-            self.generate_memory_read(address, access_size, None)?
-        };
-        self.sign_extend_memory_read_if_needed(value, dwarf_type, access_size)
+        self.read_address_value(address, dwarf_type, None)
     }
 
     pub(super) fn expand_alias_variable_expr(&self, expr: &Expr) -> Result<Expr> {
@@ -889,7 +832,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         match expr {
             Expr::Variable(name) => name.clone(),
             Expr::MemberAccess(obj, field) => {
-                format!("{}.{}", Self::expr_to_debug_string(obj), field)
+                format!("{}{}", Self::expr_to_debug_string(obj), field)
             }
             Expr::TupleAccess(obj, index) => {
                 format!("{}.{}", Self::expr_to_debug_string(obj), index)
@@ -900,7 +843,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 Self::expr_to_debug_string(expr),
                 target_type
             ),
-            Expr::ChainAccess(chain) => chain.join("."),
             Expr::PointerDeref(expr) => format!("*{}", Self::expr_to_debug_string(expr)),
             _ => "expr".to_string(),
         }

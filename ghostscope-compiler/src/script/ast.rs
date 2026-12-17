@@ -1,3 +1,42 @@
+/// A member suffix keeps the access operator separate from C++ base qualification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberSelector {
+    pub op: MemberOp,
+    pub qualifier: Vec<String>,
+    pub field: String,
+    pub span: Option<std::ops::Range<usize>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberOp {
+    Dot,
+    Arrow,
+}
+
+impl From<&str> for MemberSelector {
+    fn from(field: &str) -> Self {
+        Self {
+            op: MemberOp::Dot,
+            qualifier: Vec::new(),
+            field: field.to_owned(),
+            span: None,
+        }
+    }
+}
+
+impl std::fmt::Display for MemberSelector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self.op {
+            MemberOp::Dot => ".",
+            MemberOp::Arrow => "->",
+        })?;
+        for name in &self.qualifier {
+            write!(f, "{name}::")?;
+        }
+        f.write_str(&self.field)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64),
@@ -7,17 +46,16 @@ pub enum Expr {
     UnaryNot(Box<Expr>),
     UnaryBitNot(Box<Expr>),
     Variable(String),
-    MemberAccess(Box<Expr>, String),   // person.name
-    TupleAccess(Box<Expr>, u32),       // tuple.0
-    PointerDeref(Box<Expr>),           // *ptr
-    AddressOf(Box<Expr>),              // &expr
-    ArrayAccess(Box<Expr>, Box<Expr>), // arr[0] (new)
+    MemberAccess(Box<Expr>, MemberSelector), // person.name
+    TupleAccess(Box<Expr>, u32),             // tuple.0
+    PointerDeref(Box<Expr>),                 // *ptr
+    AddressOf(Box<Expr>),                    // &expr
+    ArrayAccess(Box<Expr>, Box<Expr>),       // arr[0] (new)
     Cast {
         expr: Box<Expr>,
         target_type: String,
     },
-    ChainAccess(Vec<String>), // person.name.first (new)
-    SpecialVar(String),       // For $arg0, $arg1, $retval, $pc, $sp etc.
+    SpecialVar(String), // For $arg0, $arg1, $retval, $pc, $sp etc.
     // Builtin function call, e.g., strncmp(expr, "lit", n), starts_with(expr, "lit")
     BuiltinCall {
         name: String,
@@ -229,8 +267,7 @@ pub fn infer_type(expr: &Expr) -> Result<VarType, String> {
         Expr::AddressOf(_) => Ok(VarType::Int),      // Address as integer/pointer value for now
         Expr::ArrayAccess(_, _) => Ok(VarType::Int), // New: array access returns element type (assume int for now)
         Expr::Cast { .. } => Ok(VarType::Int),       // Cast type is resolved during codegen.
-        Expr::ChainAccess(_) => Ok(VarType::Int), // New: chain access returns final member type (assume int for now)
-        Expr::SpecialVar(_) => Ok(VarType::Int),  // Special variables like $arg0, $retval etc.
+        Expr::SpecialVar(_) => Ok(VarType::Int),     // Special variables like $arg0, $retval etc.
         Expr::BuiltinCall { name, args: _ } => match name.as_str() {
             "strncmp" | "starts_with" | "memcmp" => Ok(VarType::Bool),
             _ => Err(format!("Unknown builtin function: {name}")),

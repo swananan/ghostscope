@@ -453,8 +453,8 @@ fn pointer_arithmetic_parts_fold_negative_literal_offsets() {
         op: crate::script::BinaryOp::Add,
         right: Box::new(crate::script::Expr::Int(3)),
     };
-    let (base, index) = EbpfContext::<'static, 'static>::pointer_arithmetic_parts(&expr)
-        .expect("pointer arithmetic parts");
+    let (base, index) =
+        crate::sema::pointer_arithmetic_parts(&expr).expect("pointer arithmetic parts");
     assert!(matches!(base, crate::script::Expr::Variable(name) if name == "p"));
     assert_eq!(index, 2);
 }
@@ -469,7 +469,7 @@ fn alias_to_alias_copy_is_alias_variable() {
         name: "a".to_string(),
         target: crate::script::Expr::AddressOf(Box::new(crate::script::Expr::MemberAccess(
             Box::new(crate::script::Expr::Variable("G_STATE".to_string())),
-            "lib".to_string(),
+            "lib".into(),
         ))),
     };
     let b = crate::script::Statement::VarDeclaration {
@@ -720,12 +720,10 @@ fn expr_to_name_truncates_utf8_safely() {
     let opts = CompileOptions::default();
     let ctx = EbpfContext::new(&context, "test_mod", Some(0), &opts).expect("create ctx");
     // Build a long expression comprised of multibyte chars to exceed 96 chars
-    let mut chain: Vec<String> = Vec::new();
+    let mut expr = crate::script::Expr::Variable("root".into());
     for _ in 0..50 {
-        // each "错误" is 6 bytes, 2 chars -> quickly exceeds 96 chars
-        chain.push("错误".to_string());
+        expr = crate::script::Expr::MemberAccess(Box::new(expr), "错误".into());
     }
-    let expr = crate::script::Expr::ChainAccess(chain);
     let s = ctx.expr_to_name(&expr);
     // Ensure we got a trailing ellipsis and no panic on multibyte boundary
     assert!(s.ends_with("..."));

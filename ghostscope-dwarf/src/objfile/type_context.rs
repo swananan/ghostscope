@@ -69,7 +69,13 @@ fn qualified_type_name_from_dwarf(
             return Ok(Some(components.join("::")));
         }
 
-        if entry.tag() == gimli::DW_TAG_namespace {
+        if matches!(
+            entry.tag(),
+            gimli::DW_TAG_namespace
+                | gimli::DW_TAG_class_type
+                | gimli::DW_TAG_structure_type
+                | gimli::DW_TAG_union_type
+        ) {
             if let Some(name) = resolve_name_with_origins(dwarf, &unit, entry)? {
                 namespaces.push((entry.depth(), name));
             }
@@ -510,6 +516,9 @@ fn projected_type_loc(
     segment: &VariableAccessSegment,
 ) -> Result<Option<TypeLoc>> {
     match segment {
+        VariableAccessSegment::ExplicitMember { .. } => {
+            anyhow::bail!("explicit member must be projected with its layout")
+        }
         VariableAccessSegment::Field(field) => {
             projected_member_type_loc(dwarf, type_resolver, loc, field)
         }
@@ -588,6 +597,143 @@ impl LoadedObjfile {
 
     pub(crate) fn type_metadata(&self, current: TypeId) -> Result<Option<CompilationUnitMetadata>> {
         type_metadata_from_dwarf(self.dwarf(), current)
+    }
+
+    /// Read only direct children. The language layer chooses subobjects and
+    /// handles hiding before we use the declaring record's physical layout.
+    pub(crate) fn cpp_member_layout(
+        &self,
+        root: TypeId,
+        qualifier: &[String],
+        field: &str,
+    ) -> Result<(crate::MemberLayout, TypeId)> {
+        use crate::language::cpp::{self, Base, Children};
+        use crate::parser::DetailedParser;
+        let dwarf = self.dwarf();
+        let selected = cpp::select_member(root, qualifier, field, |current, wanted| {
+            let loc = normalize_type_loc(dwarf, self, type_loc(current)?)?
+                .ok_or_else(|| anyhow::anyhow!("missing C++ record definition"))?;
+            let unit = loc.unit(dwarf)?;
+            let record = unit.entry(loc.die_off)?;
+            anyhow::ensure!(
+                matches!(
+                    record.tag(),
+                    gimli::DW_TAG_class_type
+                        | gimli::DW_TAG_structure_type
+                        | gimli::DW_TAG_union_type
+                ),
+                "member '{field}' requires a record type"
+            );
+            anyhow::ensure!(
+                record.attr(gimli::DW_AT_declaration).is_none(),
+                "incomplete C++ record definition"
+            );
+            let mut tree = unit.entries_tree(Some(loc.die_off))?;
+            let root_entry = tree.root()?;
+            let mut children = root_entry.children();
+            let mut edges = Vec::new();
+            while let Some(child) = children.next()? {
+                let entry = child.entry();
+                if entry.tag() == gimli::DW_TAG_inheritance {
+                    edges.push(entry.offset());
+                } else if let Some(wanted) = wanted {
+                    if matches!(
+                        entry.tag(),
+                        gimli::DW_TAG_member | gimli::DW_TAG_variable | gimli::DW_TAG_subprogram
+                    ) && resolve_name_with_origins(dwarf, &unit, entry)?.as_deref()
+                        == Some(wanted)
+                    {
+                        anyhow::ensure!(
+                            entry.tag() == gimli::DW_TAG_member
+                                && entry.attr(gimli::DW_AT_declaration).is_none(),
+                            "'{field}' is not an instance data member"
+                        );
+                        anyhow::ensure!(
+                            record.tag() == gimli::DW_TAG_union_type
+                                || entry.attr(gimli::DW_AT_data_bit_offset).is_some()
+                                || (entry.attr(gimli::DW_AT_data_member_location).is_some()
+                                    && DetailedParser::static_data_member_offset(
+                                        entry,
+                                        &unit,
+                                        "C++ member projection"
+                                    )
+                                    .is_some()),
+                            "unsupported C++ member location for '{field}'"
+                        );
+                        let ty = resolve_type_ref_with_origins(dwarf, entry, &unit)?.ok_or_else(
+                            || anyhow::anyhow!("missing type for C++ member '{field}'"),
+                        )?;
+                        let declaration = TypeLoc {
+                            die_off: entry.offset(),
+                            ..loc
+                        };
+                        return Ok(Children::Direct((
+                            declaration,
+                            ty.in_context(loc.semantic_cu()).type_id(root.module),
+                        )));
+                    }
+                }
+            }
+            let mut bases = Vec::new();
+            for offset in edges {
+                let edge = unit.entry(offset)?;
+                anyhow::ensure!(
+                    edge.attr(gimli::DW_AT_virtuality)
+                        .is_none_or(|attr| matches!(
+                            attr.value(),
+                            gimli::AttributeValue::Virtuality(gimli::DW_VIRTUALITY_none)
+                        )),
+                    "virtual base access is not supported for '{field}'"
+                );
+                let offset = edge
+                    .attr(gimli::DW_AT_data_member_location)
+                    .and_then(|_| {
+                        DetailedParser::static_data_member_offset(
+                            &edge,
+                            &unit,
+                            "C++ base projection",
+                        )
+                    })
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("missing or dynamic C++ base offset for '{field}'")
+                    })?;
+                let base = resolve_type_definition_ref_with_origins(dwarf, &edge, &unit)?
+                    .ok_or_else(|| anyhow::anyhow!("missing C++ base type"))?;
+                let base = normalize_type_loc(dwarf, self, base.in_context(loc.semantic_cu()))?
+                    .ok_or_else(|| anyhow::anyhow!("incomplete C++ base type"))?;
+                let base_unit = base.unit(dwarf)?;
+                let name = if qualifier.len() > 1 {
+                    qualified_type_name_from_dwarf(dwarf, base)?
+                } else {
+                    resolve_name_with_origins(dwarf, &base_unit, &base_unit.entry(base.die_off)?)?
+                }
+                .ok_or_else(|| anyhow::anyhow!("unnamed C++ base class"))?;
+                bases.push(Base {
+                    ty: base.type_id(root.module),
+                    name,
+                    offset,
+                });
+            }
+            Ok(Children::Bases(bases))
+        })?;
+        // Use the selected member DIE, even when a derived declaration
+        // hides its name in the flattened presentation summary.
+        let (declaration, member_type) = selected.member;
+        let unit = declaration.unit(dwarf)?;
+        let member =
+            DetailedParser::parse_member_at_offset(dwarf, &unit, declaration.die_off, field)
+                .ok_or_else(|| anyhow::anyhow!("missing layout for C++ member '{field}'"))?;
+        let offset = selected
+            .offset
+            .checked_add(member.offset)
+            .ok_or_else(|| anyhow::anyhow!("C++ member offset overflow"))?;
+        Ok((
+            crate::MemberLayout {
+                offset,
+                member_type: member.member_type,
+            },
+            member_type,
+        ))
     }
 
     pub(crate) fn projected_type_id(
