@@ -37,8 +37,9 @@ Hash 表条目中的嵌套 adapter 会在配置的递归深度、集合宽度和
 **C++** 成员访问要求 DWARF 能确定唯一的子对象路径和静态偏移。
 同名成员可写成 `p->Left::id` 来指定基类。暂不支持虚基类偏移，也不能在探针中调用方法或重载运算符。
 [libstdc++ 值展示](scripting.md#libstdc-值展示)要求可验证的 64 位布局。
-目前支持新版 ABI 的 `std::string`、`std::string_view` 和连续存储的
-`std::vector<T>`，不含 `vector<bool>`、libc++ 和容器元素的递归语义展示。
+[只读操作](scripting.md#c-只读操作)通过已验证的字段读取 libstdc++ 对象，字符串要求新版 ABI。
+暂不支持 `vector<bool>`、libc++、按键查找或锁定弱指针。嵌套展示共享采集预算。
+其他线程同时修改对象时，多次读取的数据可能不一致。
 限定名称按完整路径查找，不展开 `using`、实例化模板或执行隐式类型转换。
 引用要求能从 DWARF 恢复 64 位对象地址。GCC 的跨过程优化可能将对象拆成
 标量，只留下 `DW_OP_GNU_parameter_ref`。这种情况下无法恢复 `this` 或
