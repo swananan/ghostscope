@@ -116,6 +116,24 @@ struct Worker {
 };
 }
 
+#include <string_view>
+#include <vector>
+
+namespace ns1 {
+std::string short_text = "tiny";
+std::string heap_text = "a string that uses heap storage";
+std::string_view bytes("a\0\xff", 3);
+std::string_view empty_text;
+std::vector<int> ids{10, -20, 30};
+std::vector<int> empty_ids;
+std::vector<Point> rows{{12, 22}, {32, 42}};
+std::vector<bool> flags{true};
+int* second_id = &ids[1];
+template<class T> struct Box { static int count; };
+template<class T> int Box<T>::count = 37;
+template struct Box<Box<int>>;
+}
+
 static void touch_globals() {
     g_counter += 1;
     s_internal += 2;

@@ -163,7 +163,14 @@ pub(crate) struct BoundAccess {
 pub(crate) enum BoundStep {
     LoadPointer(TypeInfo),
     Offset(u64),
-    Index { index: Expr, stride: u64 },
+    Index {
+        index: Expr,
+        stride: u64,
+    },
+    CheckedIndex {
+        index: Expr,
+        range: ghostscope_dwarf::PointerRangeLayout,
+    },
 }
 
 impl Access {
@@ -245,6 +252,51 @@ impl Access {
         Ok(Some(access))
     }
 
+    /// A constant index into a container still depends on its runtime
+    /// descriptor. Keep ordinary arrays folded into DWARF storage locations.
+    pub fn split_container_index(
+        &mut self,
+        analyzer: &DwarfAnalyzer,
+        address: &ModuleAddress,
+    ) -> ghostscope_dwarf::Result<()> {
+        for (position, segment) in self.prefix.segments.iter().enumerate() {
+            if !matches!(segment, VariableAccessSegment::ArrayIndex(_)) {
+                continue;
+            }
+            if !analyzer.is_cpp_scope(&analyzer.resolve_pc(address)?)? {
+                break;
+            }
+            let base = Self {
+                root: self.root.clone(),
+                prefix: VariableAccessPath::new(self.prefix.segments[..position].to_vec()),
+                tail: vec![],
+            };
+            let Some(plan) = base.bind_prefix(analyzer, address)? else {
+                break;
+            };
+            if !matches!(
+                plan.dwarf_type.as_ref().map(strip_type_aliases),
+                Some(TypeInfo::StructType { .. })
+            ) {
+                continue;
+            }
+            let mut steps = self
+                .prefix
+                .segments
+                .split_off(position)
+                .into_iter()
+                .map(|seg| match seg {
+                    VariableAccessSegment::ArrayIndex(i) => Step::Index(Expr::Int(i)),
+                    other => Step::Project(other),
+                })
+                .collect::<Vec<_>>();
+            steps.append(&mut self.tail);
+            self.tail = steps;
+            break;
+        }
+        Ok(())
+    }
+
     pub fn is_dynamic(&self) -> bool {
         !self.tail.is_empty()
     }
@@ -299,6 +351,17 @@ impl Access {
             }
             match step {
                 Step::Index(index) => {
+                    if matches!(
+                        strip_type_aliases(&current.summary),
+                        TypeInfo::StructType { .. }
+                    ) {
+                        let (range, element) = analyzer
+                            .checked_sequence_layout(&current, prefix.module_path.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        steps.push(BoundStep::CheckedIndex { index, range });
+                        current = element;
+                        continue;
+                    }
                     // Only the stride and element identity are requested here.
                     let projected = project(&current, &VariableAccessSegment::ArrayIndex(0))?;
                     let TypeProjectionLayout::Element { stride } = projected.layout else {
