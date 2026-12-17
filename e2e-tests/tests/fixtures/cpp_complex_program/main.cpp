@@ -134,6 +134,10 @@ template<class T> int Box<T>::count = 37;
 template struct Box<Box<int>>;
 }
 
+#if __cplusplus >= 202002L
+#include "standard.h"
+#endif
+
 static void touch_globals() {
     g_counter += 1;
     s_internal += 2;
@@ -141,6 +145,10 @@ static void touch_globals() {
 }
 
 int main() {
+#if __cplusplus >= 202002L
+    api::make_valueless();
+    api::Server server;
+#endif
     ns1::Worker worker{123, ns1::State::Ready};
     ns1::Point point{37, 41};
     ns1::Point* ptr = &point;
@@ -164,6 +172,9 @@ int main() {
         acc += ns1::sibling_block_member_probe(i);
         acc += ns1::inherited_member_probe(&derived);
         acc += ns1::ambiguous_inherited_member_probe(&ambiguous);
+#if __cplusplus >= 202002L
+        server.handle(api::request);
+#endif
         touch_globals();
         std::this_thread::sleep_for(std::chrono::milliseconds(1000));
     }
