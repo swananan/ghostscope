@@ -616,3 +616,254 @@ async fn test_cpp_standard_library_capture_limit_does_not_limit_indexing() -> an
     );
     Ok(())
 }
+
+async fn check_cpp_objects(script: &str, expected: &[&str]) -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let result = run_ghostscope_with_script_for_target(script, 6, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    assert!(!stdout.contains("UNEXPECTED"), "{stdout}");
+    for item in expected {
+        assert!(stdout.contains(item), "missing {item}: {stdout} {stderr}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_objects_request() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace api::Server::handle(const std::shared_ptr<api::Request>&) {
+    if request != nullptr && request->method == "POST" {
+        print "REQ:{}:{}:{}", request->url,request->headers.size(),request->headers.back();
+        if request->user.has_value() { print "USER:{}",request->user->id; }
+    }
+    if api::none != nullptr && api::none->user.has_value(){print "UNEXPECTED";}
+    if api::zeros == "a" {print "UNEXPECTED";}
+    if api::zeros != "a" {print "BYTES_OK";}
+}
+"#,
+        &[r#"REQ:"/find":3:30"#, "USER:42", "BYTES_OK"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_handles() -> anyhow::Result<()> {
+    check_cpp_objects(r#"
+trace ns1::Foo::bar(int) {
+    print "COUNT:{}:{}:{}:{}",api::request.use_count(),api::none.use_count(),api::expired.expired(),api::weak.use_count();
+    print "ID:{}:{}:{}",api::ptr.get()->id,(*api::ptr).id,api::ref.get().id;
+    print "PAIR:{}:{}:{}",api::pair.first,api::triple.2,api::choice.index();
+    print "MISSING:{}",api::missing.value();
+    print "NULL:{}",api::none->user->id;
+    print "INDEX:{}",api::group.value()[1].id;
+}
+"#,&["COUNT:2:0:1:2","ID:51:51:51","PAIR:7:10:1","MISSING:<address compute failed>","NULL:<address compute failed>","INDEX:102"]).await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_arrow_observers() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "ARROW:{}:{}:{}",api::group->size(),api::group->back().id,api::label->length();
+    print "RAW:{}",api::label.get()->size();
+    print "DISENGAGED:{}",api::no_group->size();
+    print "NO_LABEL:{}",api::no_label->empty();
+}
+"#,
+        &[
+            "ARROW:2:102:5",
+            "RAW:5",
+            "DISENGAGED:<address compute failed>",
+            "NO_LABEL:<address compute failed>",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_empty_storage_observers() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    if api::zero_array.data() == nullptr { print "NULL_ARRAY"; }
+    if api::zero_span.data() == api::a.data() && api::zero_span.data() != nullptr { print "SPAN_POINTER"; }
+    print "INDEX:{}:{}",api::choice.index(),api::no_value.index();
+    print "STATE:{}",api::no_value;
+}
+"#,
+        &["NULL_ARRAY","SPAN_POINTER","INDEX:1:18446744073709551615","STATE:variant::valueless"],
+    ).await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_sequence() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "SEQ:{}:{}:{}:{}",api::a[2],api::s.size(),api::ss.back(),api::s.front();
+    print "META:{}:{}:{}",ns1::ids.capacity(),ns1::empty_ids.empty(),ns1::bytes.length();
+    print "EMPTY:{}",ns1::empty_ids.back();
+    print "NAMES:{}",api::names;
+    print "OPT:{}",api::group;
+    print "VAR:{}",api::choice;
+    print "PAIR:{}",api::pair;
+    print "ITEMS:{}",api::items;
+}
+"#,
+        &[
+            "SEQ:23:3:23:21",
+            "META:3:1:3",
+            "EMPTY:<address compute failed>",
+            r#"NAMES:["alpha", "omega"]"#,
+            "101",
+            "102",
+            r#""chosen""#,
+            r#""hello""#,
+            "shared_ptr",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_nodes() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "BLOCKS:{}",api::queue;
+}
+"#,
+        &["BLOCKS:[126, 127, 128, 129, 130, 131]"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_access() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "AT:{}:{}:{}",api::queue.size(),api::queue[2],api::queue.back();
+    print "SPAN:{}:{}",api::ss,api::a;
+    print "ZERO:{}:{}",api::zero_array,api::zero_array.empty();
+    print "DATA:{}:{}",api::a.data()[1],*api::s.data();
+    print "OOB:{}",api::queue[6];
+}
+"#,
+        &[
+            "AT:6:128:131",
+            "SPAN:[21, 22, 23]:[21, 22, 23]",
+            "ZERO:[]:1",
+            "DATA:22:21",
+            "OOB:<address compute failed>",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_chain() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "LIST:{}:{}",api::chain,api::empty_list;
+    print "LIMIT:{}",api::long_list;
+    print "HASH:{}:{}",api::hash,api::index;
+}
+"#,
+        &[
+            "LIST:[41, 42, 43]:[]",
+            "LIMIT:[1, 2, 3, 4, 5, 6, 7, 8] <truncated: capture limit>",
+            "HASH:[",
+            "12",
+            "13",
+            "second: 11",
+            "second: 22",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_trees() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "ORDERED:{}",api::ordered;
+    print "COUNTS:{}",api::counts;
+}
+"#,
+        &[
+            "ORDERED:[5, 6, 7]",
+            r#"COUNTS:[pair { first: "a", second: 1 }, pair { first: "b", second: 2 }] <truncated: capture limit>"#,
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_compare() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    if api::zeros == api::same { print "SAME"; }
+    if api::different != api::zeros { print "DIFFERENT"; }
+    if api::zeros == api::different { print "UNEXPECTED"; }
+    if "" == ns1::empty_text { print "EMPTY"; }
+    if api::oversized == api::oversized { print "UNEXPECTED"; }
+}
+"#,
+        &["SAME", "DIFFERENT", "EMPTY"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_print_comparison_reports_capture_limit() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "OVER:{}",api::oversized != api::oversized;
+    print "AFTER:{}",api::zeros.size();
+}
+"#,
+        &["ExprError", "AFTER:3"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_reject_unsafe_operations() -> anyhow::Result<()> {
+    init();
+    for (expr, diagnostic) in [
+        ("api::ptr.reset()", "unsupported read-only operation"),
+        ("api::weak->method", "weak_ptr"),
+        ("api::weak->size()", "weak_ptr"),
+        ("api::label.get().size()", "method receiver"),
+        ("api::group->clear()", "unsupported read-only operation"),
+        ("api::triple.3", "tuple index out of range"),
+        ("&api::ptr.get()", "computed value"),
+        ("&api::names.size()", "computed value"),
+        ("&api::names.data()", "computed value"),
+        ("api::ordered[0]", "unsupported read-only operation"),
+    ] {
+        let script = format!("trace ns1::Foo::bar(int) {{ print {expr}; }}");
+        let error = match compile_cpp_complex_script(&script).await {
+            Ok(result) => {
+                assert!(
+                    result.uprobe_configs.is_empty(),
+                    "unexpected success for {expr}"
+                );
+                format!("{:?}", result.failed_targets)
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(diagnostic), "{expr}: {error}");
+    }
+    Ok(())
+}
