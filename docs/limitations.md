@@ -41,9 +41,12 @@ current type list, formatting behavior, and nesting boundary.
 
 **C++** member access requires a unique path with static offsets in DWARF.
 Qualify ambiguous fields with a base name such as `p->Left::id`. Virtual base
-offsets, overloaded operators and standard-library semantic views remain
-unsupported. Qualified names require an exact path. Lookup does not expand
-`using` directives or templates. References require a recoverable 64-bit
+offsets and invoking methods or overloaded operators are unsupported.
+[libstdc++ values](scripting.md#libstdc-values) require verified 64-bit layouts.
+The adapters cover new-ABI `std::string`, `std::string_view` and contiguous
+`std::vector<T>`. They exclude `vector<bool>`, libc++ and recursive formatting
+of container elements. Lookup does not expand `using` directives, instantiate
+templates or perform implicit conversions. References require a recoverable 64-bit
 object address. GCC can split an object into scalars and emit only
 `DW_OP_GNU_parameter_ref`, leaving the receiver or reference address unavailable.
 With GCC 13.3, the [example](scripting.md#c-names-objects-and-references)
