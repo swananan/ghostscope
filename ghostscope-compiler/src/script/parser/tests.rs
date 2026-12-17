@@ -1488,3 +1488,25 @@ fn reject_malformed_member_suffixes() {
         );
     }
 }
+
+#[test]
+fn parse_cpp_signature_targets_and_module_separator() {
+    parse("trace main { print demo::Box<demo::Box<int>>::count; if x < y {print y >> 1;} }")
+        .unwrap();
+    assert!(parse("trace main { print demo::Box<int,>::count; }").is_err());
+    let name = "ns::Box<V<int>>::read(const ns::Item &, long long*) const &";
+    for target in [name.to_string(), format!("libfoo.so:{name}")] {
+        parse(&format!("trace {target} {{print 1;}}")).unwrap();
+        match super::parse_trace_target(&target).unwrap() {
+            TracePattern::FunctionName(s) => assert_eq!(s, name),
+            TracePattern::FunctionInModule { module, name: s } => {
+                assert_eq!(module, "libfoo.so");
+                assert_eq!(s, name)
+            }
+            _ => panic!(),
+        }
+    }
+    for invalid in ["f(,)", "f(a,)", "f(V<int)", "f(int) bad", "f(int) && &"] {
+        assert!(super::parse_trace_target(invalid).is_err(), "{invalid}");
+    }
+}

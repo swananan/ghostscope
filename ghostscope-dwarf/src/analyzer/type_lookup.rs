@@ -57,6 +57,12 @@ impl DwarfAnalyzer {
         type_spec: &str,
     ) -> Option<ResolvedType> {
         let module_path = module_path.as_ref().to_path_buf();
+        if type_spec.contains("::") || type_spec.contains('<') {
+            return self
+                .try_resolve_c_style_semantic_type_spec_in_module(&module_path, type_spec)
+                .ok()
+                .flatten();
+        }
         self.ensure_module_available(&module_path).ok()?;
         resolve_c_style_semantic_type_spec_with(type_spec, |name| {
             self.resolve_named_semantic_type_in_module(&module_path, name)
@@ -80,15 +86,28 @@ impl DwarfAnalyzer {
     ) -> crate::Result<Option<ResolvedType>> {
         let module_path = module_path.as_ref().to_path_buf();
         self.ensure_module_available(&module_path)?;
-        Ok(try_resolve_c_style_semantic_type_spec_with(
+        try_resolve_c_style_semantic_type_spec_with(
             type_spec,
-            |name| {
+            |name| -> crate::Result<Option<SemanticType>> {
+                if name.contains("::") || name.contains('<') {
+                    let path = self
+                        .loaded_module_path_for(&module_path)
+                        .ok_or_else(|| anyhow::anyhow!("missing cast module"))?;
+                    let Some((ty, loc)) = self.modules[path].cpp_named_type(name)? else {
+                        return Ok(None);
+                    };
+                    let id = loc.type_id(
+                        self.module_id_for_path(path)
+                            .ok_or_else(|| anyhow::anyhow!("missing cast module id"))?,
+                    );
+                    return Ok(Some(SemanticType::new(ty, Some(id), self.type_origin(id)?)));
+                }
                 if let Some(ty) = self.resolve_named_semantic_type_in_module(&module_path, name) {
                     return Ok(Some(ty));
                 }
-                self.resolve_unique_named_semantic_type_outside_module(&module_path, name)
+                Ok(self.resolve_unique_named_semantic_type_outside_module(&module_path, name)?)
             },
-        )?)
+        )
     }
 
     pub fn resolve_type_spec(&self, type_spec: &str) -> Option<crate::TypeInfo> {

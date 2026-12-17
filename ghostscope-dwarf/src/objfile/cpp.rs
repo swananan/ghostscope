@@ -85,7 +85,12 @@ impl LoadedObjfile {
                 continue;
             }
             let decl = self.declaring_scope_entry(loc)?;
-            if qualified_name_from_dwarf(self.dwarf(), decl, true)?.as_deref() != Some(name) {
+            if qualified_name_from_dwarf(self.dwarf(), decl, true)?
+                .as_deref()
+                .and_then(crate::cpp_qualified_name)
+                .as_deref()
+                != Some(name)
+            {
                 continue;
             }
             bindings.push((decl.type_id(module).die, loc));
@@ -102,6 +107,39 @@ impl LoadedObjfile {
         Ok(bindings.pop().map(|(_, loc)| loc))
     }
 
+    pub(crate) fn cpp_named_type(&self, name: &str) -> Result<Option<(TypeInfo, TypeLoc)>> {
+        use crate::type_syntax::cpp::qualified_name;
+        let name = qualified_name(name)
+            .ok_or_else(|| anyhow::anyhow!("invalid C++ type path '{name}'"))?;
+        let leaf = crate::core::symbol_names::plain_leaf(&name);
+        self.ensure_debug_info_for_type_name(leaf)?;
+        let candidates = self.type_name_index()?.cpp_candidates(leaf);
+        let mut found = None;
+        for item in candidates.into_iter().filter(|c| !c.is_declaration) {
+            let loc = TypeLoc {
+                object: item.object,
+                cu_off: item.cu_offset,
+                die_off: item.die_offset,
+                importing_cu: item.importing_cu,
+            };
+            let Some(path) = qualified_name_from_dwarf(self.dwarf(), loc, true)? else {
+                continue;
+            };
+            if qualified_name(&path).as_deref() != Some(&name) {
+                continue;
+            }
+            let Some(loc) = normalize_type_loc(self.dwarf(), self, loc)? else {
+                continue;
+            };
+            anyhow::ensure!(
+                found.is_none_or(|old| old == loc),
+                "ambiguous C++ type '{name}'"
+            );
+            found = Some(loc)
+        }
+        Ok(found.and_then(|loc| self.detailed_shallow_type_loc(loc).map(|ty| (ty, loc))))
+    }
+
     /// Class constants and enumerators need no address or ELF symbol.
     pub(crate) fn cpp_constant(
         &self,
@@ -112,24 +150,31 @@ impl LoadedObjfile {
         let Some((owner, field)) = name.rsplit_once("::") else {
             return Ok(None);
         };
-        let leaf = owner.rsplit("::").next().unwrap_or(owner);
+        let leaf = crate::core::symbol_names::plain_leaf(owner);
         self.ensure_debug_info_for_type_name(leaf)?;
         let mut owners = Vec::new();
         {
             let index = self.type_name_index()?;
-            for tag in [
-                gimli::DW_TAG_enumeration_type,
-                gimli::DW_TAG_class_type,
-                gimli::DW_TAG_structure_type,
-            ] {
-                for candidate in index.aggregate_definitions(leaf, tag) {
+            for candidate in index.cpp_candidates(leaf) {
+                if !candidate.is_declaration
+                    && matches!(
+                        candidate.tag,
+                        gimli::DW_TAG_enumeration_type
+                            | gimli::DW_TAG_class_type
+                            | gimli::DW_TAG_structure_type
+                    )
+                {
                     let loc = TypeLoc {
                         object: candidate.object,
                         cu_off: candidate.cu_offset,
                         die_off: candidate.die_offset,
                         importing_cu: candidate.importing_cu,
                     };
-                    if qualified_name_from_dwarf(self.dwarf(), loc, true)?.as_deref() == Some(owner)
+                    if qualified_name_from_dwarf(self.dwarf(), loc, true)?
+                        .as_deref()
+                        .and_then(crate::cpp_qualified_name)
+                        .as_deref()
+                        == Some(owner)
                         && !owners.contains(&loc)
                     {
                         owners.push(loc)
@@ -211,7 +256,7 @@ impl LoadedObjfile {
         Ok(None)
     }
 
-    fn cpp_normalized_type(&self, id: TypeId) -> Result<Option<TypeLoc>> {
+    pub(crate) fn cpp_normalized_type(&self, id: TypeId) -> Result<Option<TypeLoc>> {
         let loc = type_loc(id)?;
         let unit = self.unit_in(loc.object, loc.cu_off)?;
         if self.type_language(loc, &unit) != SourceLanguage::Cpp {
