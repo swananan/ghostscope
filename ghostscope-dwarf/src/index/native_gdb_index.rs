@@ -2,8 +2,11 @@ use crate::{
     binary::DwarfReader,
     core::{normalize_demangled_signature, symbol_name_matches_query, Result},
 };
-use gimli::Reader;
-use std::sync::OnceLock;
+use gimli::{Reader, Section};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    sync::OnceLock,
+};
 
 const VERSION_9_HEADER_SIZE: usize = 7 * std::mem::size_of::<u32>();
 const LEGACY_HEADER_SIZE: usize = 6 * std::mem::size_of::<u32>();
@@ -60,6 +63,42 @@ enum GdbUnitKind {
 struct GdbUnit {
     offset: gimli::DebugInfoOffset,
     kind: GdbUnitKind,
+}
+
+enum UnitOrder {
+    SectionOffset,
+    IndexList,
+    IdenticalAddresses,
+}
+
+impl GdbUnit {
+    // The DWARF range list may be unordered, overlapping or split across
+    // multiple adjacent entries that GDB coalesced into one address record.
+    fn root_ranges(self, dwarf: &gimli::Dwarf<DwarfReader>) -> Result<Vec<gimli::Range>> {
+        let unit = dwarf.unit(dwarf.unit_header(self.offset)?)?;
+        let mut ranges = dwarf.unit_ranges(&unit)?;
+        let mut valid = Vec::new();
+        while let Some(range) = ranges.next()? {
+            if range.begin < range.end {
+                valid.push(range);
+            }
+        }
+        anyhow::ensure!(
+            !valid.is_empty(),
+            ".gdb_index has ambiguous CU numbering: no root ranges for CU 0x{:x}",
+            self.offset.0
+        );
+        valid.sort_unstable_by_key(|r| r.begin);
+        valid.dedup_by(|next, previous| {
+            if next.begin <= previous.end {
+                previous.end = previous.end.max(next.end);
+                true
+            } else {
+                false
+            }
+        });
+        Ok(valid)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -123,7 +162,25 @@ pub(crate) struct GdbIndex {
 }
 
 impl GdbIndex {
-    pub(crate) fn parse(data: DwarfReader) -> Result<Self> {
+    pub(crate) fn load(data: DwarfReader, dwarf: &gimli::Dwarf<DwarfReader>) -> Result<Self> {
+        let (mut index, list_order) = Self::parse(data)?;
+        index.validate_debug_info_size(dwarf.debug_info.reader().len())?;
+        index.validate_unit_headers(dwarf)?;
+        if let Some(units) = list_order {
+            match index.order_from_ranges(dwarf, &units)? {
+                UnitOrder::SectionOffset => {}
+                UnitOrder::IndexList => index.units = units,
+                UnitOrder::IdenticalAddresses => {
+                    index.validate_symbol_data(Some(&units))?;
+                    return Ok(index);
+                }
+            }
+        }
+        index.validate_symbol_data(None)?;
+        Ok(index)
+    }
+
+    fn parse(data: DwarfReader) -> Result<(Self, Option<Vec<GdbUnit>>)> {
         let length = data.len();
         if length < LEGACY_HEADER_SIZE {
             anyhow::bail!(".gdb_index header is truncated");
@@ -170,9 +227,7 @@ impl GdbIndex {
             .ok_or_else(|| anyhow::anyhow!(".gdb_index CU count overflow"))?;
         let mut units = Vec::with_capacity(unit_count);
 
-        // DWARF5 type and compile units share .debug_info. GDB assigns the
-        // unified CU indices in section-offset order before serializing them
-        // into separate CU and type-CU lists.
+        // The index stores compilation units first, then type units.
         for index in 0..compilation_unit_count {
             let record = cu_list + index * CU_RECORD_SIZE;
             let offset = usize::try_from(Self::read_u64(&data, record)?)?;
@@ -189,6 +244,12 @@ impl GdbIndex {
                 kind: GdbUnitKind::Type,
             });
         }
+        // Older GDBs number DWARF5 units by .debug_info offset. GDB 17
+        // numbers them in list order, without changing the index version.
+        // Keep both candidates only when their ordering differs.
+        let mut list_order =
+            (version == 9 && type_unit_count != 0 && !units.is_sorted_by_key(|unit| unit.offset.0))
+                .then(|| units.clone());
         units.sort_unstable_by_key(|unit| unit.offset.0);
         if units
             .windows(2)
@@ -217,7 +278,17 @@ impl GdbIndex {
         let mut previous_low = None;
         let mut max_end = 0;
         for address_index in 0..address_count {
-            let (low, high, _) = index.read_address(address_index)?;
+            let (low, high, cu_index) = index.read_address(address_index)?;
+            // Only compilation units own addresses. Discard an impossible
+            // numbering before consulting DWARF. Every record is checked again
+            // against the chosen order in validate_debug_info_size.
+            if cu_index >= compilation_unit_count {
+                list_order = None;
+            } else if let Some(units) =
+                list_order.take_if(|_| index.units[cu_index].kind == GdbUnitKind::Type)
+            {
+                index.units = units;
+            }
             if previous_low.is_some_and(|previous| low < previous) {
                 anyhow::bail!(".gdb_index address records are not ordered");
             }
@@ -225,7 +296,47 @@ impl GdbIndex {
             max_end = max_end.max(high);
             index.address_prefix_max_end.push(max_end);
         }
-        Ok(index)
+        Ok((index, list_order))
+    }
+
+    // Both orders map every address to a compilation unit. Only read CU
+    // roots where those units differ, caching the ranges for repeated records.
+    fn order_from_ranges(
+        &self,
+        dwarf: &gimli::Dwarf<DwarfReader>,
+        list_order: &[GdbUnit],
+    ) -> Result<UnitOrder> {
+        let mut cache = HashMap::new();
+        let mut covers = |unit: GdbUnit, low, high| -> Result<bool> {
+            let ranges = match cache.entry(unit.offset) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(unit.root_ranges(dwarf)?),
+            };
+            let i = ranges.partition_point(|r| r.end <= low);
+            Ok(ranges
+                .get(i)
+                .is_some_and(|r| r.begin <= low && high <= r.end))
+        };
+
+        let mut different = false;
+        let mut offset_valid = true;
+        let mut list_valid = true;
+        for i in 0..self.address_count {
+            let (low, high, cu) = self.read_address(i)?;
+            if self.units[cu] == list_order[cu] || low >= high {
+                continue;
+            }
+            different = true;
+            offset_valid &= covers(self.units[cu], low, high)?;
+            list_valid &= covers(list_order[cu], low, high)?;
+        }
+        match (offset_valid, list_valid) {
+            (true, false) => Ok(UnitOrder::SectionOffset),
+            (false, true) => Ok(UnitOrder::IndexList),
+            (true, true) if !different => Ok(UnitOrder::IdenticalAddresses),
+            (true, true) => anyhow::bail!(".gdb_index has ambiguous address CU numbering"),
+            (false, false) => anyhow::bail!(".gdb_index addresses conflict with DWARF CU ranges"),
+        }
     }
 
     pub(crate) fn version(&self) -> u32 {
@@ -236,7 +347,7 @@ impl GdbIndex {
         self.compilation_unit_count
     }
 
-    pub(crate) fn validate_debug_info_size(&self, debug_info_size: usize) -> Result<()> {
+    fn validate_debug_info_size(&self, debug_info_size: usize) -> Result<()> {
         for index in 0..self.compilation_unit_count {
             let record = self.layout.cu_list + index * CU_RECORD_SIZE;
             let offset = usize::try_from(Self::read_u64(&self.data, record)?)?;
@@ -285,7 +396,7 @@ impl GdbIndex {
         Ok(())
     }
 
-    pub(crate) fn validate_unit_headers(&self, dwarf: &gimli::Dwarf<DwarfReader>) -> Result<()> {
+    fn validate_unit_headers(&self, dwarf: &gimli::Dwarf<DwarfReader>) -> Result<()> {
         for (index, unit) in self.units.iter().enumerate() {
             let header = dwarf.unit_header(unit.offset).map_err(|error| {
                 anyhow::anyhow!(
@@ -309,7 +420,7 @@ impl GdbIndex {
         Ok(())
     }
 
-    pub(crate) fn validate_symbol_data(&self) -> Result<()> {
+    fn validate_symbol_data(&self, alternate: Option<&[GdbUnit]>) -> Result<()> {
         let unit_count = self.units.len();
         for slot in 0..self.symbol_slot_count {
             let (name_offset, vector_offset) = self.read_symbol_slot(slot)?;
@@ -329,6 +440,11 @@ impl GdbIndex {
                     anyhow::bail!(
                         ".gdb_index symbol slot {slot} references invalid CU index {cu_index}"
                     );
+                }
+                // Address records may only reference units with identical
+                // numbering. Refuse to guess when a symbol would move.
+                if alternate.is_some_and(|units| units[cu_index] != self.units[cu_index]) {
+                    anyhow::bail!(".gdb_index symbol slot {slot} has ambiguous CU numbering");
                 }
             }
         }
@@ -649,10 +765,22 @@ mod tests {
         attributes: u32,
         type_unit: Option<(u64, u64, u64)>,
     ) -> Vec<u8> {
+        fixture_with_units(symbol_name, attributes, type_unit, &[0x120], 0)
+    }
+
+    fn fixture_with_units(
+        symbol_name: &str,
+        attributes: u32,
+        type_unit: Option<(u64, u64, u64)>,
+        compilation_units: &[u64],
+        address_unit: u32,
+    ) -> Vec<u8> {
         let mut bytes = vec![0; VERSION_9_HEADER_SIZE];
         let cu_list = bytes.len();
-        push_u64(&mut bytes, 0x120);
-        push_u64(&mut bytes, 0x80);
+        for &offset in compilation_units {
+            push_u64(&mut bytes, offset);
+            push_u64(&mut bytes, 0x80);
+        }
         let type_cu_list = bytes.len();
         if let Some((cu_offset, type_offset, signature)) = type_unit {
             push_u64(&mut bytes, cu_offset);
@@ -662,7 +790,7 @@ mod tests {
         let address_area = bytes.len();
         push_u64(&mut bytes, 0x4000);
         push_u64(&mut bytes, 0x4100);
-        push_u32(&mut bytes, 0);
+        push_u32(&mut bytes, address_unit);
         let symbol_table = bytes.len();
         let slot_count = 8;
         bytes.resize(bytes.len() + slot_count * SYMBOL_SLOT_SIZE, 0);
@@ -695,7 +823,7 @@ mod tests {
             Arc::from(bytes.clone()),
             gimli::RunTimeEndian::Little,
         );
-        let index = GdbIndex::parse(reader).unwrap();
+        let index = GdbIndex::parse(reader).unwrap().0;
         let hash = index.symbol_hash(symbol_name.as_bytes());
         let slot = hash as usize & (slot_count - 1);
         write_u32(
@@ -753,6 +881,7 @@ mod tests {
             Arc::from(bytes),
             gimli::RunTimeEndian::Little,
         ))
+        .map(|(index, _)| index)
     }
 
     #[test]
@@ -761,7 +890,7 @@ mod tests {
         let name_end = bytes.len() - 2;
         bytes[name_end] = 0xff;
         let index = parse(bytes).unwrap();
-        let error = index.validate_symbol_data().unwrap_err();
+        let error = index.validate_symbol_data(None).unwrap_err();
         assert!(matches!(
             error.downcast_ref::<gimli::Error>(),
             Some(gimli::Error::BadUtf8)
@@ -838,6 +967,155 @@ mod tests {
     }
 
     #[test]
+    fn resolves_interleaved_units_in_both_gdb_numbering_orders() {
+        // The type unit precedes the compilation unit in .debug_info, but
+        // follows it in the index lists. Both producers emit version 9.
+        for (cu_index, type_index) in [(1, 0), (0, 1)] {
+            let mut bytes = fixture_with_symbol(
+                "target_type",
+                (1 << 28) | type_index,
+                Some((0x20, 0x30, 0x1234_5678_9abc_def0)),
+            );
+            let address_area = VERSION_9_HEADER_SIZE + CU_RECORD_SIZE + TYPE_CU_RECORD_SIZE;
+            write_u32(&mut bytes, address_area + 16, cu_index);
+            let index = parse(bytes).unwrap();
+            index.validate_debug_info_size(0x200).unwrap();
+            assert_eq!(
+                index.find_cus_by_address(0x4000).unwrap(),
+                vec![gimli::DebugInfoOffset(0x120)]
+            );
+            let symbols = index
+                .lookup_symbol("target_type", GdbSymbolKind::Type)
+                .unwrap();
+            assert_eq!(symbols.len(), 1);
+            assert_eq!(symbols[0].cu_offset, gimli::DebugInfoOffset(0x20));
+        }
+    }
+
+    // DWARF5 section order [A, TU, B, C], GDB list order [A, B, C, TU].
+    // Address index 2 names B or C, both compilation units. Index 0 always
+    // names A, so it gives no evidence about which order the symbols use.
+    fn interleaved_index(
+        address_unit: u32,
+        symbol_unit: u32,
+        b: (u64, u64),
+        c: (u64, u64),
+    ) -> Result<GdbIndex> {
+        let signature = 0x1234_5678_9abc_def0;
+        let mut info = Vec::new();
+        for range in [Some((0x4000, 0x4100)), None, Some(b), Some(c)] {
+            let end = info.len() + 0x80;
+            push_u32(&mut info, 0x80 - 4);
+            let kind = if range.is_some() {
+                gimli::DW_UT_compile
+            } else {
+                gimli::DW_UT_type
+            };
+            info.extend_from_slice(&[5, 0, kind.0, 8]);
+            push_u32(&mut info, 0); // abbreviation offset
+            if let Some((low, high)) = range {
+                info.push(1);
+                push_u64(&mut info, low);
+                push_u64(&mut info, high);
+            } else {
+                push_u64(&mut info, signature);
+                push_u32(&mut info, 24);
+                info.push(2);
+            }
+            info.resize(end, 0);
+        }
+        let abbrev = [
+            1,
+            gimli::DW_TAG_compile_unit.0 as u8,
+            0,
+            gimli::DW_AT_low_pc.0 as u8,
+            gimli::DW_FORM_addr.0 as u8,
+            gimli::DW_AT_high_pc.0 as u8,
+            gimli::DW_FORM_addr.0 as u8,
+            0,
+            0,
+            2,
+            gimli::DW_TAG_type_unit.0 as u8,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let reader = |data: &[u8]| {
+            dwarf_reader_from_arc_with_endian(Arc::from(data), gimli::RunTimeEndian::Little)
+        };
+        let dwarf = gimli::Dwarf::load(|id| -> Result<_> {
+            Ok(reader(match id {
+                gimli::SectionId::DebugInfo => &info,
+                gimli::SectionId::DebugAbbrev => &abbrev,
+                _ => &[],
+            }))
+        })?;
+        let bytes = fixture_with_units(
+            "target_type",
+            (1 << 28) | symbol_unit,
+            Some((0x80, 24, signature)),
+            &[0, 0x100, 0x180],
+            address_unit,
+        );
+        GdbIndex::load(reader(&bytes), &dwarf)
+    }
+
+    #[test]
+    fn resolves_both_orders_from_disputed_cu_ranges() {
+        let hit = (0x4000, 0x4100);
+        let miss = (0x4100, 0x4200);
+        for (b, c, type_unit, owner) in [(hit, miss, 1, 0x100), (miss, hit, 3, 0x180)] {
+            let index = interleaved_index(2, type_unit, b, c).unwrap();
+            assert_eq!(
+                index.find_cus_by_address(0x4050).unwrap(),
+                vec![gimli::DebugInfoOffset(owner)]
+            );
+            let symbols = index
+                .lookup_symbol("target_type", GdbSymbolKind::Type)
+                .unwrap();
+            assert_eq!(symbols[0].cu_offset, gimli::DebugInfoOffset(0x80));
+        }
+    }
+
+    #[test]
+    fn rejects_indistinguishable_or_unsupported_address_owners() {
+        let hit = (0x4000, 0x4100);
+        let miss = (0x4100, 0x4200);
+        for (b, c, reason) in [
+            (hit, hit, "ambiguous address"),
+            (miss, miss, "conflict"),
+            ((0, 0), hit, "no root ranges"),
+            (miss, (0, 0), "no root ranges"),
+        ] {
+            let err = interleaved_index(2, 0, b, c).unwrap_err();
+            assert!(err.to_string().contains(reason), "{err}");
+        }
+    }
+
+    #[test]
+    fn unresolved_order_only_matters_for_referenced_units() {
+        // No CU root ranges are required when all referenced units agree.
+        interleaved_index(0, 0, (0, 0), (0, 0)).unwrap();
+        let err = interleaved_index(0, 1, (0, 0), (0, 0)).unwrap_err();
+        assert!(err.to_string().contains("ambiguous CU numbering"), "{err}");
+    }
+
+    #[test]
+    fn rejects_address_owned_by_a_type_unit_in_both_orders() {
+        let mut bytes = fixture_with_symbol(
+            "target_type",
+            (1 << 28) | 1,
+            Some((0x220, 0x30, 0x1234_5678_9abc_def0)),
+        );
+        let address_area = VERSION_9_HEADER_SIZE + CU_RECORD_SIZE + TYPE_CU_RECORD_SIZE;
+        write_u32(&mut bytes, address_area + 16, 1);
+        let index = parse(bytes).unwrap();
+        let error = index.validate_debug_info_size(0x300).unwrap_err();
+        assert!(error.to_string().contains("references type CU index 1"));
+    }
+
+    #[test]
     fn rejects_type_unit_offsets_outside_debug_info() {
         let index = parse(fixture_with_symbol(
             "target_type",
@@ -882,7 +1160,7 @@ mod tests {
         let constant_pool = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
         write_u32(&mut bytes, constant_pool, u32::MAX);
         let index = parse(bytes).unwrap();
-        let error = index.validate_symbol_data().unwrap_err().to_string();
+        let error = index.validate_symbol_data(None).unwrap_err().to_string();
         assert!(error.contains("truncated"), "unexpected error: {error}");
     }
 
@@ -891,7 +1169,7 @@ mod tests {
         let mut bytes = fixture();
         *bytes.last_mut().unwrap() = b'x';
         let index = parse(bytes).unwrap();
-        assert!(index.validate_symbol_data().is_err());
+        assert!(index.validate_symbol_data(None).is_err());
     }
 
     #[test]

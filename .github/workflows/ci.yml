@@ -151,17 +151,20 @@ jobs:
     timeout-minutes: 90
     env:
       LLVM_SYS_221_PREFIX: /usr/lib/llvm-22
+      # The cache is saved by the runner, which cannot read root's incremental locks.
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install LLVM 22 and Polly
+      - name: Install LLVM 22, Polly, and GDB
         run: |
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 22
-          sudo apt-get install -y llvm-22-dev libpolly-22-dev
+          sudo apt-get install -y llvm-22-dev libpolly-22-dev gdb
+          command -v gdb-add-index
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -250,6 +253,7 @@ jobs:
           sudo env \
             PATH="$PATH" \
             CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+            CARGO_INCREMENTAL="$CARGO_INCREMENTAL" \
             RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
             LLVM_SYS_221_PREFIX="$LLVM_SYS_221_PREFIX" \
             RUST_BACKTRACE="$RUST_BACKTRACE" \

@@ -30,7 +30,13 @@ role and supplied checksum. Matching remains strict in loose debug-file mode.
 A missing or mismatched required supplement is a module-loading error. Supplement
 fetching through debuginfod and Split DWARF `.dwo`/`.dwp` loading are not included.
 
-For GDB2 `.debug_names` with supplementary DWARF, imported definitions can carry
-DIE offsets from a different unit or object than the attributed importing CU.
+For GDB2 and GDB3 `.debug_names` with supplementary DWARF, imported definitions can
+carry DIE offsets from a different unit or object than the attributed importing CU.
 These entries select CUs for lazy materialization; they are not treated as
 primary-object DIE locations. Ordinary `.debug_names` keeps its existing path.
+
+Version 9 `.gdb_index` files can number compilation and type units by
+`.debug_info` offset or by index list order. GhostScope checks address ownership
+and consults DWARF compilation unit ranges when needed. If the two orders still
+disagree on an address or symbol, GhostScope discards the ambiguous index and
+falls back to DWARF lookup.

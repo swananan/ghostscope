@@ -13,7 +13,8 @@ async fn supplementary_accelerators_keep_cu_parsing_and_type_imports_lazy() -> a
         Index::GnuPubNames,
         Index::Gdb,
         Index::DebugNames,
-        Index::GdbDebugNames,
+        Index::GdbDebugNames(b"GDB2"),
+        Index::GdbDebugNames(b"GDB3"),
     ] {
         for standard in [false, true] {
             for dwarf64 in [false, true] {
@@ -36,7 +37,7 @@ async fn supplementary_accelerators_keep_cu_parsing_and_type_imports_lazy() -> a
                             matches!(module.dwarf_index_status, DwarfIndexStatus::GnuPubNames),
                         Index::Gdb =>
                             matches!(module.dwarf_index_status, DwarfIndexStatus::GdbIndex { .. }),
-                        Index::DebugNames | Index::GdbDebugNames =>
+                        Index::DebugNames | Index::GdbDebugNames(_) =>
                             matches!(module.dwarf_index_status, DwarfIndexStatus::DebugNames),
                     },
                     "{index:?}: {:?}",
@@ -153,7 +154,7 @@ async fn cross_cu_declarations_load_definitions_only_when_projected() -> anyhow:
         Some(Index::GnuPubNames),
         Some(Index::Gdb),
         Some(Index::DebugNames),
-        Some(Index::GdbDebugNames),
+        Some(Index::GdbDebugNames(b"GDB2")),
         None,
     ] {
         for standard in [false, true] {

@@ -9,7 +9,7 @@ pub enum Index {
     GnuPubNames,
     Gdb,
     DebugNames,
-    GdbDebugNames,
+    GdbDebugNames(&'static [u8; 4]),
 }
 
 struct Symbol {
@@ -124,14 +124,14 @@ pub fn add_index(binary: &Path, index: Index) -> Result<()> {
                 sections.push((name, data));
             }
         }
-        Index::DebugNames | Index::GdbDebugNames => {
-            let gdb2 = matches!(index, Index::GdbDebugNames);
-            if gdb2 {
+        Index::DebugNames | Index::GdbDebugNames(_) => {
+            let gdb_names = matches!(index, Index::GdbDebugNames(_));
+            if gdb_names {
                 for symbol in &mut symbols {
                     symbol.die += units[symbol.cu as usize].debug_info_offset().unwrap().0;
                 }
                 // A real supplementary DIE attributed to the outer primary CU.
-                // GDB2 does not make this DIE offset relative to that importer.
+                // GDB does not make this DIE offset relative to that importer.
                 let shared = read_dwarf(&binary.with_file_name("shared.debug"))?;
                 let mut headers = shared.units();
                 while let Some(header) = headers.next()? {
@@ -190,7 +190,7 @@ pub fn add_index(binary: &Path, index: Index) -> Result<()> {
                     gimli::DW_IDX_compile_unit.0 as u8,
                     gimli::DW_FORM_data4.0 as u8,
                     gimli::DW_IDX_die_offset.0 as u8,
-                    if gdb2 {
+                    if gdb_names {
                         gimli::DW_FORM_ref_addr.0 as u8
                     } else if width == 8 {
                         gimli::DW_FORM_ref8.0 as u8
@@ -211,12 +211,13 @@ pub fn add_index(binary: &Path, index: Index) -> Result<()> {
                 0,
                 symbols.len(),
                 abbrev.len(),
-                if gdb2 { 8 } else { 0 },
+                if gdb_names { 8 } else { 0 },
             ] {
                 word(&mut body, value, 4);
             }
-            if gdb2 {
-                body.extend_from_slice(b"GDB2\0\0\0\0");
+            if let Index::GdbDebugNames(version) = index {
+                body.extend_from_slice(version);
+                body.extend_from_slice(&[0; 4]);
             }
             for unit in &units {
                 word(&mut body, unit.debug_info_offset().unwrap().0, width);

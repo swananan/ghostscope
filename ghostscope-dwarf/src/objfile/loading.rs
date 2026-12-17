@@ -13,7 +13,6 @@ use crate::{
     parser::{DebugParseResult, DetailedParser, DwarfParser, GnuPubSections},
 };
 use ghostscope_debuginfod::{build_id_to_hex, DebuginfodClient};
-use gimli::{Reader, Section};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 use std::{
     borrow::Cow,
@@ -893,11 +892,7 @@ impl LoadedObjfile {
         } else {
             return Ok(None);
         };
-        let index = GdbIndex::parse(reader)?;
-        index.validate_debug_info_size(dwarf.debug_info.reader().len())?;
-        index.validate_unit_headers(dwarf)?;
-        index.validate_symbol_data()?;
-        Ok(Some(index))
+        GdbIndex::load(reader, dwarf).map(Some)
     }
 
     fn load_gnu_pub_sections(file_data: &Arc<MappedFile>) -> Result<Option<GnuPubSections>> {

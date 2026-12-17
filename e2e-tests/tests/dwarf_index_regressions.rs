@@ -1000,7 +1000,7 @@ async fn test_gdb_index_resolves_function_type_and_global_lazily() -> anyhow::Re
     assert_eq!(
         debug_names_analyzer.dwarf_index_status_for_module(&debug_names_indexed),
         Some(&ghostscope_dwarf::DwarfIndexStatus::DebugNames),
-        "GhostScope did not select GDB2 .debug_names"
+        "GhostScope did not select GDB .debug_names"
     );
     assert_native_index_queries(&debug_names_analyzer, &debug_names_indexed, ".debug_names")?;
 
