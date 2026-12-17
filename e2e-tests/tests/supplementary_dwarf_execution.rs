@@ -48,7 +48,7 @@ async fn test_indexed_supplementary_dwarf_member_execution() -> anyhow::Result<(
         indexes::Index::GnuPubNames,
         indexes::Index::Gdb,
         indexes::Index::DebugNames,
-        indexes::Index::GdbDebugNames,
+        indexes::Index::GdbDebugNames(b"GDB2"),
     ] {
         for standard in [false, true] {
             trace_supplementary(standard, Some(index)).await?;

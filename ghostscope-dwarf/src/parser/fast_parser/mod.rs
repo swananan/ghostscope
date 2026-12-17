@@ -43,11 +43,17 @@ fn gnu_pub_symbol_kind(
     }
 }
 
-fn is_gdb2_name_index(header: &gimli::NameIndexHeader<DwarfReader>) -> Result<bool> {
+fn is_gdb_name_index(header: &gimli::NameIndexHeader<DwarfReader>) -> Result<bool> {
     let Some(augmentation) = header.augmentation_string() else {
         return Ok(false);
     };
-    Ok(augmentation.to_slice()?.starts_with(b"GDB2"))
+    // Both GDB2 and GDB3 encode DW_IDX_die_offset as a section-relative
+    // DW_FORM_ref_addr. Ignore the augmentation string's NUL padding.
+    let bytes = augmentation.to_slice()?;
+    Ok(matches!(
+        bytes.split(|&b| b == 0).next(),
+        Some(b"GDB2" | b"GDB3")
+    ))
 }
 
 fn checked_debug_names_table_size(count: u32, width: usize) -> Result<usize> {
@@ -56,7 +62,7 @@ fn checked_debug_names_table_size(count: u32, width: usize) -> Result<usize> {
         .ok_or_else(|| anyhow::anyhow!(".debug_names table size overflow"))
 }
 
-fn gdb2_abbreviation_range(
+fn gdb_abbreviation_range(
     header: &gimli::NameIndexHeader<DwarfReader>,
 ) -> Result<std::ops::Range<usize>> {
     let word_size = usize::from(header.format().word_size());
@@ -123,7 +129,7 @@ fn read_debug_names_uleb128(bytes: &[u8], offset: &mut usize, end: usize) -> Res
     }
 }
 
-fn patch_gdb2_abbreviations(
+fn patch_gdb_abbreviations(
     bytes: &mut [u8],
     range: std::ops::Range<usize>,
     format: gimli::Format,
@@ -157,7 +163,7 @@ fn patch_gdb2_abbreviations(
                 && form == u64::from(gimli::constants::DW_FORM_ref_addr.0)
             {
                 if offset != form_offset + 1 {
-                    anyhow::bail!("unsupported GDB2 DW_FORM_ref_addr encoding");
+                    anyhow::bail!("unsupported GDB DW_FORM_ref_addr encoding");
                 }
                 bytes[form_offset] = u8::try_from(replacement)?;
             }
@@ -1523,8 +1529,8 @@ impl<'a> DwarfParser<'a> {
         let mut patches = Vec::new();
         let mut headers = self.dwarf.debug_names.headers();
         while let Some(header) = headers.next()? {
-            if is_gdb2_name_index(&header)? {
-                patches.push((gdb2_abbreviation_range(&header)?, header.format()));
+            if is_gdb_name_index(&header)? {
+                patches.push((gdb_abbreviation_range(&header)?, header.format()));
             }
         }
         if patches.is_empty() {
@@ -1535,7 +1541,7 @@ impl<'a> DwarfParser<'a> {
         let endian = reader.endian();
         let mut bytes = reader.to_slice()?.into_owned();
         for (range, format) in patches {
-            patch_gdb2_abbreviations(&mut bytes, range, format)?;
+            patch_gdb_abbreviations(&mut bytes, range, format)?;
         }
         Ok(gimli::DebugNames::from(dwarf_reader_from_arc_with_endian(
             Arc::from(bytes),
@@ -1547,15 +1553,15 @@ impl<'a> DwarfParser<'a> {
         &self,
         unit_offset: gimli::DebugInfoOffset,
         die_offset: gimli::UnitOffset,
-        gdb2: bool,
+        gdb_names: bool,
     ) -> Result<gimli::UnitOffset> {
-        if !gdb2 {
+        if !gdb_names {
             return Ok(die_offset);
         }
 
         let relative = die_offset.0.checked_sub(unit_offset.0).ok_or_else(|| {
             anyhow::anyhow!(
-                "GDB2 .debug_names DIE offset 0x{:x} precedes CU 0x{:x}",
+                "GDB .debug_names DIE offset 0x{:x} precedes CU 0x{:x}",
                 die_offset.0,
                 unit_offset.0
             )
@@ -1563,7 +1569,7 @@ impl<'a> DwarfParser<'a> {
         let header = self.dwarf.unit_header(unit_offset)?;
         if relative >= header.length_including_self() {
             anyhow::bail!(
-                "GDB2 .debug_names DIE offset 0x{:x} is outside CU 0x{:x}",
+                "GDB .debug_names DIE offset 0x{:x} is outside CU 0x{:x}",
                 die_offset.0,
                 unit_offset.0
             );
@@ -1586,13 +1592,13 @@ impl<'a> DwarfParser<'a> {
 
         while let Some(header) = headers.next()? {
             saw_index = true;
-            let gdb2 = is_gdb2_name_index(&header)?;
+            let gdb_names = is_gdb_name_index(&header)?;
             let names = header.index()?;
             // GDB attributes partial-unit definitions to the outer importing CU,
             // while DW_IDX_die_offset still belongs to the defining object.
             // Use these entries as CU hints, never as primary-file DIE locations.
             // https://sourceware.org/gdb/current/onlinedocs/gdb.html/Debug-Names.html
-            let imported_gdb_names = gdb2 && self.dwarf.sup().is_some();
+            let imported_gdb_names = gdb_names && self.dwarf.sup().is_some();
             if imported_gdb_names && cu_names.is_none() {
                 let mut units = self.dwarf.units();
                 while let Some(unit) = units.next()? {
@@ -1630,7 +1636,7 @@ impl<'a> DwarfParser<'a> {
                     if imported_gdb_names {
                         anyhow::ensure!(
                             primary_units.contains(&unit_offset),
-                            "GDB2 .debug_names refers to an unknown importing CU"
+                            "GDB .debug_names refers to an unknown importing CU"
                         );
                         let kind = match entry.tag {
                             gimli::DW_TAG_subprogram | gimli::DW_TAG_inlined_subroutine => {
@@ -1650,7 +1656,8 @@ impl<'a> DwarfParser<'a> {
                             .insert(name.clone(), unit_offset, kind);
                         continue;
                     }
-                    let die_offset = self.debug_names_die_offset(unit_offset, die_offset, gdb2)?;
+                    let die_offset =
+                        self.debug_names_die_offset(unit_offset, die_offset, gdb_names)?;
                     let tag = entry.tag;
                     let function_kind = match tag {
                         gimli::constants::DW_TAG_subprogram => FunctionDieKind::ConcreteSubprogram,
