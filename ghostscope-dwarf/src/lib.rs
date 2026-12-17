@@ -56,7 +56,7 @@ pub use semantics::{
     BpfRecoveryKind, BpfRecoveryPlan, BpfUnwindRowPlan, BpfUnwindRowRejection, CfaRulePlan,
     CompactUnwindRow, CompactUnwindStats, CompactUnwindTable, CompilationUnitMetadata,
     FunctionParameter, HashTableBucketSource, IndexableElementLayout, InlineFrame,
-    LvalueAddressPlan, MemberLayout, PcContext, PcLineInfo, PcRange, PlannedAddress,
+    LvalueAddressPlan, MemberBase, MemberLayout, PcContext, PcLineInfo, PcRange, PlannedAddress,
     PlannedAddressKind, PlannedPiece, PlannedPieceSource, PlannedValue, ProducerInfo,
     ProjectedValueRead, ProjectedValueStep, ProjectedViewField, ProjectedViewFieldCapture,
     RegisterRecoveryPlan, ResolvedType, RingSequenceLength, RuntimeComputedExpr,

@@ -83,7 +83,7 @@ __attribute__((noinline)) int inherited_member_probe(Derived* d) {
 }
 
 struct LeftBase { int conflict; };
-struct RightBase { int conflict; };
+struct RightBase { int conflict; unsigned pad : 3; unsigned code : 5; };
 struct AmbiguousDerived : LeftBase, RightBase {};
 
 __attribute__((noinline)) int ambiguous_inherited_member_probe(AmbiguousDerived* d) {
@@ -110,6 +110,8 @@ int main() {
     ns1::AmbiguousDerived ambiguous;
     ambiguous.LeftBase::conflict = 444;
     ambiguous.RightBase::conflict = 555;
+    ambiguous.RightBase::pad = 1;
+    ambiguous.RightBase::code = 23;
     int acc = 0;
     for (int i = 0; i < 50000; ++i) {
         acc += f.bar(i);

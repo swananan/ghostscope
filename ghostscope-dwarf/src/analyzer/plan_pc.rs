@@ -220,6 +220,31 @@ impl DwarfAnalyzer {
         for segment in &path.segments {
             let pointer_type_name = plan.type_name.clone();
             self.complete_unknown_pointer_target_type(module_path, &mut plan, &pointer_type_name);
+            if matches!(
+                segment,
+                VariableAccessSegment::Field(_) | VariableAccessSegment::ExplicitMember { .. }
+            ) {
+                let mut object = self
+                    .resolved_type_for_plan(&plan)?
+                    .ok_or_else(|| anyhow::anyhow!("missing type for '{}'", plan.name))?;
+                let pointer = matches!(
+                    crate::strip_type_aliases(&object.summary),
+                    crate::TypeInfo::PointerType { .. }
+                );
+                let member = segment.on_record(pointer)?;
+                if pointer {
+                    object = self
+                        .project_resolved_type(
+                            &object,
+                            &VariableAccessSegment::Dereference,
+                            Some(module_path),
+                        )?
+                        .resolved_type;
+                }
+                let projection = self.project_resolved_type(&object, &member, Some(module_path))?;
+                plan = plan.plan_projected_member(segment, projection)?;
+                continue;
+            }
             let layout_segment = self.layout_access_segment(plan.type_id, segment)?;
             let projected_type_id = match plan.type_id {
                 Some(type_id) => self.projected_type_id(type_id, &layout_segment)?,

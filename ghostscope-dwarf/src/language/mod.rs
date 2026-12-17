@@ -1,6 +1,7 @@
 //! Source-language dispatch for semantic DWARF projections.
 
 mod adapter;
+pub(crate) mod cpp;
 mod rust;
 
 use crate::{semantics::PlanError, SourceLanguage, TypeOrigin, VariableAccessSegment};

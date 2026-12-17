@@ -279,14 +279,47 @@ impl DwarfAnalyzer {
                     self.project_type_identity(&current.identity, segment)?,
                 )
             }
-            VariableAccessSegment::Field(field) => {
-                let member = member_layout(&current.summary, field)?;
+            VariableAccessSegment::Field(field)
+            | VariableAccessSegment::ExplicitMember { field, .. } => {
+                let qualifier = match segment {
+                    VariableAccessSegment::ExplicitMember {
+                        base: crate::MemberBase::Pointer,
+                        ..
+                    } => anyhow::bail!("'->' requires a pointer to a record"),
+                    VariableAccessSegment::ExplicitMember { qualifier, .. } => qualifier.as_slice(),
+                    _ => &[],
+                };
+                let cpp = current
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| o.language == crate::SourceLanguage::Cpp);
+                let (member, identity) = if cpp {
+                    let id = current
+                        .identity
+                        .layout_dwarf_id()
+                        .ok_or_else(|| anyhow::anyhow!("missing C++ object type identity"))?;
+                    let module = self
+                        .module_path_for_id(id.module)
+                        .and_then(|p| self.modules.get(p))
+                        .ok_or_else(|| anyhow::anyhow!("missing C++ object module"))?;
+                    let (member, ty) = module.cpp_member_layout(id, qualifier, field)?;
+                    (member, TypeIdentity::Dwarf(ty))
+                } else {
+                    anyhow::ensure!(
+                        qualifier.is_empty(),
+                        "base qualification requires a C++ record"
+                    );
+                    (
+                        member_layout(&current.summary, field)?,
+                        self.project_type_identity(&current.identity, segment)?,
+                    )
+                };
                 (
                     TypeProjectionLayout::Member {
                         offset: member.offset,
                     },
                     member.member_type,
-                    self.project_type_identity(&current.identity, segment)?,
+                    identity,
                 )
             }
             VariableAccessSegment::TupleIndex(index) => {

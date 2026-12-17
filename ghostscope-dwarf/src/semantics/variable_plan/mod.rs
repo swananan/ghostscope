@@ -254,12 +254,28 @@ impl VariableAccessPath {
         }
     }
 
-    fn suffix(&self) -> String {
+    pub fn suffix(&self) -> String {
         let mut suffix = String::new();
         for segment in &self.segments {
             match segment {
                 VariableAccessSegment::Field(field) => {
                     suffix.push('.');
+                    suffix.push_str(field);
+                }
+                VariableAccessSegment::ExplicitMember {
+                    base,
+                    qualifier,
+                    field,
+                } => {
+                    suffix.push_str(if *base == MemberBase::Pointer {
+                        "->"
+                    } else {
+                        "."
+                    });
+                    for name in qualifier {
+                        suffix.push_str(name);
+                        suffix.push_str("::");
+                    }
                     suffix.push_str(field);
                 }
                 VariableAccessSegment::TupleIndex(index) => {
@@ -278,12 +294,61 @@ impl VariableAccessPath {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberBase {
+    /// GhostScope dot access permits a record or a pointer to one.
+    Auto,
+    /// Arrow consumes one pointer.
+    Pointer,
+    /// A preceding operation already selected the pointee.
+    Record,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableAccessSegment {
     Field(String),
+    /// Explicit pointer access or a base-qualified member. Only the analyzer
+    /// can bind these, since a flattened record layout loses base identity.
+    ExplicitMember {
+        base: MemberBase,
+        qualifier: Vec<String>,
+        field: String,
+    },
     TupleIndex(u32),
     ArrayIndex(i64),
     Dereference,
+}
+
+impl VariableAccessSegment {
+    /// Consume the operator exactly once, before projecting the aggregate.
+    pub fn on_record(&self, is_pointer: bool) -> Result<Self> {
+        let Self::ExplicitMember {
+            base,
+            qualifier,
+            field,
+        } = self
+        else {
+            return Ok(self.clone());
+        };
+        match base {
+            MemberBase::Pointer if !is_pointer => {
+                anyhow::bail!("'->' requires a pointer to a record")
+            }
+            MemberBase::Record if is_pointer => {
+                anyhow::bail!("'->' cannot dereference a pointer twice")
+            }
+            _ => {}
+        }
+        if qualifier.is_empty() {
+            Ok(Self::Field(field.clone()))
+        } else {
+            Ok(Self::ExplicitMember {
+                base: MemberBase::Record,
+                qualifier: qualifier.clone(),
+                field: field.clone(),
+            })
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -582,6 +647,9 @@ impl VariableReadPlan {
             })?;
 
         match segment {
+            VariableAccessSegment::ExplicitMember { .. } => {
+                anyhow::bail!("explicit member requires type-aware access planning")
+            }
             VariableAccessSegment::Field(field) => self.plan_field_access(&dwarf_type, field),
             VariableAccessSegment::TupleIndex(index) => {
                 Err(PlanError::UnresolvedTupleIndex { index: *index }.into())
@@ -628,6 +696,45 @@ impl VariableReadPlan {
             }
         })?;
 
+        self.apply_member_layout(base_location, member)
+    }
+
+    pub(crate) fn plan_projected_member(
+        &self,
+        segment: &VariableAccessSegment,
+        projection: crate::TypeProjection,
+    ) -> Result<Self> {
+        let crate::TypeProjectionLayout::Member { offset } = projection.layout else {
+            anyhow::bail!("expected a member projection");
+        };
+        let base = if self
+            .dwarf_type
+            .as_ref()
+            .is_some_and(|ty| matches!(strip_type_aliases(ty), TypeInfo::PointerType { .. }))
+        {
+            dereference_location(&self.location)?
+        } else {
+            self.location.clone()
+        };
+        let mut plan = self.apply_member_layout(
+            base,
+            crate::MemberLayout {
+                offset,
+                member_type: projection.resolved_type.summary,
+            },
+        )?;
+        plan.type_id = projection.resolved_type.identity.layout_dwarf_id();
+        plan.name
+            .push_str(&VariableAccessPath::new(vec![segment.clone()]).suffix());
+        plan.access_path.segments.push(segment.clone());
+        Ok(plan)
+    }
+
+    fn apply_member_layout(
+        &self,
+        base_location: VariableLocation,
+        member: crate::MemberLayout,
+    ) -> Result<Self> {
         if matches!(
             strip_type_aliases(&member.member_type),
             TypeInfo::BitfieldType { .. }

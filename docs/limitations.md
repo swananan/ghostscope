@@ -39,9 +39,10 @@ limits plus a shared byte budget. B-Tree key/value adapters do not yet compose.
 See [Rust Value Presentation](scripting.md#rust-value-presentation) for the
 current type list, formatting behavior, and nesting boundary.
 
-**C++** remains primarily DWARF-layout-oriented. Simple C-like layouts work
-best; broader standard-library and language-specific semantics are not modeled
-yet.
+**C++** member access requires a unique path with static offsets in DWARF.
+Qualify ambiguous fields with a base name such as `p->Left::id`. Virtual base
+offsets, overloaded operators and standard-library semantic views remain
+unsupported.
 
 For interpreted languages (Lua, Python, Ruby, etc.), only the interpreter
 itself can be traced because interpreters are typically implemented in compiled

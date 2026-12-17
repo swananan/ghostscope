@@ -103,7 +103,7 @@ impl DetailedParser {
         Self::resolve_type_shallow_at_offset_impl_with_depth(dwarf, &target, loc.die_off, depth + 1)
     }
 
-    fn parse_member_at_offset(
+    pub(crate) fn parse_member_at_offset(
         dwarf: &gimli::Dwarf<DwarfReader>,
         unit: &gimli::Unit<DwarfReader>,
         offset: gimli::UnitOffset,
@@ -137,7 +137,7 @@ impl DetailedParser {
                             &expression,
                             unit.encoding(),
                         ),
-                        "variant member type display",
+                        "member type display",
                     ) {
                         member_offset = value;
                     }
@@ -198,7 +198,7 @@ impl DetailedParser {
         })
     }
 
-    fn static_data_member_offset(
+    pub(crate) fn static_data_member_offset(
         entry: &gimli::DebuggingInformationEntry<DwarfReader>,
         unit: &gimli::Unit<DwarfReader>,
         reason: &'static str,
