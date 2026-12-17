@@ -1,5 +1,853 @@
 [
   {
+    "generated_at": "2026-12-17T09:51:11Z",
+    "sha": "2b651e5f4b95d80455f83dd3bc8097857bfe6b12",
+    "sha_short": "2b651e5f4b95",
+    "ref": "main",
+    "event": "schedule",
+    "run_id": "50023820912",
+    "run_number": "399",
+    "run_attempt": "1",
+    "run_url": "https://github.com/swananan/ghostscope/actions/runs/50023820912",
+    "artifact_path": "data/runs/20261217T095111Z-2b651e5f4b95.json",
+    "primary_parse_target": "parse-stress",
+    "parse_targets": {
+      "parse-stress": {
+        "metrics_ms": {
+          "average": 89.977,
+          "p50": 89.291,
+          "p95": 94.246,
+          "min": 88.742,
+          "max": 94.246
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 74.6,
+            "p50": 74.0,
+            "p95": 77.0,
+            "min": 74.0,
+            "max": 77.0
+          },
+          "index_phase": {
+            "average": 14.3,
+            "p50": 14.0,
+            "p95": 16.0,
+            "min": 14.0,
+            "max": 16.0
+          },
+          "internal_total": {
+            "average": 89.4,
+            "p50": 89.0,
+            "p95": 94.0,
+            "min": 88.0,
+            "max": 94.0
+          }
+        }
+      },
+      "gnu-pubnames-stress": {
+        "metrics_ms": {
+          "average": 36.041,
+          "p50": 35.853,
+          "p95": 37.96,
+          "min": 34.049,
+          "max": 37.96
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 28.2,
+            "p50": 28.0,
+            "p95": 30.0,
+            "min": 26.0,
+            "max": 30.0
+          },
+          "index_phase": {
+            "average": 6.9,
+            "p50": 7.0,
+            "p95": 7.0,
+            "min": 6.0,
+            "max": 7.0
+          },
+          "internal_total": {
+            "average": 35.5,
+            "p50": 35.0,
+            "p95": 37.0,
+            "min": 34.0,
+            "max": 37.0
+          }
+        }
+      },
+      "gdb-index-stress": {
+        "metrics_ms": {
+          "average": 61.001,
+          "p50": 60.755,
+          "p95": 62.791,
+          "min": 60.256,
+          "max": 62.791
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 28.3,
+            "p50": 28.0,
+            "p95": 29.0,
+            "min": 28.0,
+            "max": 29.0
+          },
+          "index_phase": {
+            "average": 7.0,
+            "p50": 7.0,
+            "p95": 7.0,
+            "min": 7.0,
+            "max": 7.0
+          },
+          "internal_total": {
+            "average": 35.6,
+            "p50": 35.0,
+            "p95": 37.0,
+            "min": 35.0,
+            "max": 37.0
+          }
+        }
+      },
+      "debug-names-stress": {
+        "metrics_ms": {
+          "average": 80.616,
+          "p50": 80.037,
+          "p95": 84.785,
+          "min": 78.824,
+          "max": 84.785
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 65.5,
+            "p50": 65.0,
+            "p95": 68.0,
+            "min": 64.0,
+            "max": 68.0
+          },
+          "index_phase": {
+            "average": 14.1,
+            "p50": 14.0,
+            "p95": 15.0,
+            "min": 14.0,
+            "max": 15.0
+          },
+          "internal_total": {
+            "average": 79.9,
+            "p50": 79.0,
+            "p95": 84.0,
+            "min": 78.0,
+            "max": 84.0
+          }
+        }
+      },
+      "supplementary-stress": {
+        "metrics_ms": {
+          "average": 78.167,
+          "p50": 78.395,
+          "p95": 81.591,
+          "min": 74.692,
+          "max": 81.591
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 70.6,
+            "p50": 71.0,
+            "p95": 74.0,
+            "min": 67.0,
+            "max": 74.0
+          },
+          "index_phase": {
+            "average": 7.0,
+            "p50": 7.0,
+            "p95": 7.0,
+            "min": 7.0,
+            "max": 7.0
+          },
+          "internal_total": {
+            "average": 77.6,
+            "p50": 78.0,
+            "p95": 81.0,
+            "min": 74.0,
+            "max": 81.0
+          }
+        }
+      },
+      "supplementary-gdb-index-stress": {
+        "metrics_ms": {
+          "average": 62.567,
+          "p50": 62.011,
+          "p95": 65.78,
+          "min": 61.625,
+          "max": 65.78
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 30.5,
+            "p50": 30.0,
+            "p95": 33.0,
+            "min": 30.0,
+            "max": 33.0
+          },
+          "index_phase": {
+            "average": 7.0,
+            "p50": 7.0,
+            "p95": 7.0,
+            "min": 7.0,
+            "max": 7.0
+          },
+          "internal_total": {
+            "average": 37.7,
+            "p50": 37.0,
+            "p95": 41.0,
+            "min": 37.0,
+            "max": 41.0
+          }
+        }
+      },
+      "supplementary-debug-names-stress": {
+        "metrics_ms": {
+          "average": 48.796,
+          "p50": 48.471,
+          "p95": 52.009,
+          "min": 46.851,
+          "max": 52.009
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 41.0,
+            "p50": 41.0,
+            "p95": 44.0,
+            "min": 39.0,
+            "max": 44.0
+          },
+          "index_phase": {
+            "average": 6.8,
+            "p50": 7.0,
+            "p95": 7.0,
+            "min": 6.0,
+            "max": 7.0
+          },
+          "internal_total": {
+            "average": 48.2,
+            "p50": 48.0,
+            "p95": 51.0,
+            "min": 46.0,
+            "max": 51.0
+          }
+        }
+      },
+      "rust-parse-stress": {
+        "metrics_ms": {
+          "average": 6020.906,
+          "p50": 6003.607,
+          "p95": 6184.676,
+          "min": 5909.688,
+          "max": 6184.676
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 5773.0,
+            "p50": 5757.0,
+            "p95": 5929.0,
+            "min": 5667.0,
+            "max": 5929.0
+          },
+          "index_phase": {
+            "average": 246.9,
+            "p50": 245.0,
+            "p95": 255.0,
+            "min": 242.0,
+            "max": 255.0
+          },
+          "internal_total": {
+            "average": 6020.2,
+            "p50": 6003.0,
+            "p95": 6184.0,
+            "min": 5909.0,
+            "max": 6184.0
+          }
+        }
+      },
+      "cpp-template-stress": {
+        "metrics_ms": {
+          "average": 3841.708,
+          "p50": 3800.183,
+          "p95": 4174.654,
+          "min": 3768.416,
+          "max": 4174.654
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 2934.8,
+            "p50": 2902.0,
+            "p95": 3195.0,
+            "min": 2879.0,
+            "max": 3195.0
+          },
+          "index_phase": {
+            "average": 905.8,
+            "p50": 895.0,
+            "p95": 979.0,
+            "min": 888.0,
+            "max": 979.0
+          },
+          "internal_total": {
+            "average": 3841.3,
+            "p50": 3800.0,
+            "p95": 4174.0,
+            "min": 3768.0,
+            "max": 4174.0
+          }
+        }
+      },
+      "rust-generic-stress": {
+        "metrics_ms": {
+          "average": 3078.426,
+          "p50": 3083.943,
+          "p95": 3162.567,
+          "min": 2989.155,
+          "max": 3162.567
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 2833.8,
+            "p50": 2844.0,
+            "p95": 2923.0,
+            "min": 2745.0,
+            "max": 2923.0
+          },
+          "index_phase": {
+            "average": 243.7,
+            "p50": 240.0,
+            "p95": 268.0,
+            "min": 238.0,
+            "max": 268.0
+          },
+          "internal_total": {
+            "average": 3077.8,
+            "p50": 3083.0,
+            "p95": 3162.0,
+            "min": 2989.0,
+            "max": 3162.0
+          }
+        }
+      },
+      "cpp-deep-namespace": {
+        "metrics_ms": {
+          "average": 186.161,
+          "p50": 182.675,
+          "p95": 199.633,
+          "min": 181.852,
+          "max": 199.633
+        },
+        "internal_metrics_ms": {
+          "module_count": 1,
+          "parse_phase": {
+            "average": 164.4,
+            "p50": 161.0,
+            "p95": 178.0,
+            "min": 161.0,
+            "max": 178.0
+          },
+          "index_phase": {
+            "average": 20.4,
+            "p50": 20.0,
+            "p95": 22.0,
+            "min": 20.0,
+            "max": 22.0
+          },
+          "internal_total": {
+            "average": 185.5,
+            "p50": 182.0,
+            "p95": 199.0,
+            "min": 181.0,
+            "max": 199.0
+          }
+        }
+      }
+    },
+    "metrics": {
+      "fast_parse_ms": {
+        "average": 89.977,
+        "p50": 89.291,
+        "p95": 94.246,
+        "min": 88.742,
+        "max": 94.246
+      },
+      "fast_parse_targets_ms": {
+        "parse-stress": {
+          "average": 89.977,
+          "p50": 89.291,
+          "p95": 94.246,
+          "min": 88.742,
+          "max": 94.246
+        },
+        "gnu-pubnames-stress": {
+          "average": 36.041,
+          "p50": 35.853,
+          "p95": 37.96,
+          "min": 34.049,
+          "max": 37.96
+        },
+        "gdb-index-stress": {
+          "average": 61.001,
+          "p50": 60.755,
+          "p95": 62.791,
+          "min": 60.256,
+          "max": 62.791
+        },
+        "debug-names-stress": {
+          "average": 80.616,
+          "p50": 80.037,
+          "p95": 84.785,
+          "min": 78.824,
+          "max": 84.785
+        },
+        "supplementary-stress": {
+          "average": 78.167,
+          "p50": 78.395,
+          "p95": 81.591,
+          "min": 74.692,
+          "max": 81.591
+        },
+        "supplementary-gdb-index-stress": {
+          "average": 62.567,
+          "p50": 62.011,
+          "p95": 65.78,
+          "min": 61.625,
+          "max": 65.78
+        },
+        "supplementary-debug-names-stress": {
+          "average": 48.796,
+          "p50": 48.471,
+          "p95": 52.009,
+          "min": 46.851,
+          "max": 52.009
+        },
+        "rust-parse-stress": {
+          "average": 6020.906,
+          "p50": 6003.607,
+          "p95": 6184.676,
+          "min": 5909.688,
+          "max": 6184.676
+        },
+        "cpp-template-stress": {
+          "average": 3841.708,
+          "p50": 3800.183,
+          "p95": 4174.654,
+          "min": 3768.416,
+          "max": 4174.654
+        },
+        "rust-generic-stress": {
+          "average": 3078.426,
+          "p50": 3083.943,
+          "p95": 3162.567,
+          "min": 2989.155,
+          "max": 3162.567
+        },
+        "cpp-deep-namespace": {
+          "average": 186.161,
+          "p50": 182.675,
+          "p95": 199.633,
+          "min": 181.852,
+          "max": 199.633
+        }
+      },
+      "fast_parse_targets_detail": {
+        "parse-stress": {
+          "metrics_ms": {
+            "average": 89.977,
+            "p50": 89.291,
+            "p95": 94.246,
+            "min": 88.742,
+            "max": 94.246
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 74.6,
+              "p50": 74.0,
+              "p95": 77.0,
+              "min": 74.0,
+              "max": 77.0
+            },
+            "index_phase": {
+              "average": 14.3,
+              "p50": 14.0,
+              "p95": 16.0,
+              "min": 14.0,
+              "max": 16.0
+            },
+            "internal_total": {
+              "average": 89.4,
+              "p50": 89.0,
+              "p95": 94.0,
+              "min": 88.0,
+              "max": 94.0
+            }
+          }
+        },
+        "gnu-pubnames-stress": {
+          "metrics_ms": {
+            "average": 36.041,
+            "p50": 35.853,
+            "p95": 37.96,
+            "min": 34.049,
+            "max": 37.96
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 28.2,
+              "p50": 28.0,
+              "p95": 30.0,
+              "min": 26.0,
+              "max": 30.0
+            },
+            "index_phase": {
+              "average": 6.9,
+              "p50": 7.0,
+              "p95": 7.0,
+              "min": 6.0,
+              "max": 7.0
+            },
+            "internal_total": {
+              "average": 35.5,
+              "p50": 35.0,
+              "p95": 37.0,
+              "min": 34.0,
+              "max": 37.0
+            }
+          }
+        },
+        "gdb-index-stress": {
+          "metrics_ms": {
+            "average": 61.001,
+            "p50": 60.755,
+            "p95": 62.791,
+            "min": 60.256,
+            "max": 62.791
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 28.3,
+              "p50": 28.0,
+              "p95": 29.0,
+              "min": 28.0,
+              "max": 29.0
+            },
+            "index_phase": {
+              "average": 7.0,
+              "p50": 7.0,
+              "p95": 7.0,
+              "min": 7.0,
+              "max": 7.0
+            },
+            "internal_total": {
+              "average": 35.6,
+              "p50": 35.0,
+              "p95": 37.0,
+              "min": 35.0,
+              "max": 37.0
+            }
+          }
+        },
+        "debug-names-stress": {
+          "metrics_ms": {
+            "average": 80.616,
+            "p50": 80.037,
+            "p95": 84.785,
+            "min": 78.824,
+            "max": 84.785
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 65.5,
+              "p50": 65.0,
+              "p95": 68.0,
+              "min": 64.0,
+              "max": 68.0
+            },
+            "index_phase": {
+              "average": 14.1,
+              "p50": 14.0,
+              "p95": 15.0,
+              "min": 14.0,
+              "max": 15.0
+            },
+            "internal_total": {
+              "average": 79.9,
+              "p50": 79.0,
+              "p95": 84.0,
+              "min": 78.0,
+              "max": 84.0
+            }
+          }
+        },
+        "supplementary-stress": {
+          "metrics_ms": {
+            "average": 78.167,
+            "p50": 78.395,
+            "p95": 81.591,
+            "min": 74.692,
+            "max": 81.591
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 70.6,
+              "p50": 71.0,
+              "p95": 74.0,
+              "min": 67.0,
+              "max": 74.0
+            },
+            "index_phase": {
+              "average": 7.0,
+              "p50": 7.0,
+              "p95": 7.0,
+              "min": 7.0,
+              "max": 7.0
+            },
+            "internal_total": {
+              "average": 77.6,
+              "p50": 78.0,
+              "p95": 81.0,
+              "min": 74.0,
+              "max": 81.0
+            }
+          }
+        },
+        "supplementary-gdb-index-stress": {
+          "metrics_ms": {
+            "average": 62.567,
+            "p50": 62.011,
+            "p95": 65.78,
+            "min": 61.625,
+            "max": 65.78
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 30.5,
+              "p50": 30.0,
+              "p95": 33.0,
+              "min": 30.0,
+              "max": 33.0
+            },
+            "index_phase": {
+              "average": 7.0,
+              "p50": 7.0,
+              "p95": 7.0,
+              "min": 7.0,
+              "max": 7.0
+            },
+            "internal_total": {
+              "average": 37.7,
+              "p50": 37.0,
+              "p95": 41.0,
+              "min": 37.0,
+              "max": 41.0
+            }
+          }
+        },
+        "supplementary-debug-names-stress": {
+          "metrics_ms": {
+            "average": 48.796,
+            "p50": 48.471,
+            "p95": 52.009,
+            "min": 46.851,
+            "max": 52.009
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 41.0,
+              "p50": 41.0,
+              "p95": 44.0,
+              "min": 39.0,
+              "max": 44.0
+            },
+            "index_phase": {
+              "average": 6.8,
+              "p50": 7.0,
+              "p95": 7.0,
+              "min": 6.0,
+              "max": 7.0
+            },
+            "internal_total": {
+              "average": 48.2,
+              "p50": 48.0,
+              "p95": 51.0,
+              "min": 46.0,
+              "max": 51.0
+            }
+          }
+        },
+        "rust-parse-stress": {
+          "metrics_ms": {
+            "average": 6020.906,
+            "p50": 6003.607,
+            "p95": 6184.676,
+            "min": 5909.688,
+            "max": 6184.676
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 5773.0,
+              "p50": 5757.0,
+              "p95": 5929.0,
+              "min": 5667.0,
+              "max": 5929.0
+            },
+            "index_phase": {
+              "average": 246.9,
+              "p50": 245.0,
+              "p95": 255.0,
+              "min": 242.0,
+              "max": 255.0
+            },
+            "internal_total": {
+              "average": 6020.2,
+              "p50": 6003.0,
+              "p95": 6184.0,
+              "min": 5909.0,
+              "max": 6184.0
+            }
+          }
+        },
+        "cpp-template-stress": {
+          "metrics_ms": {
+            "average": 3841.708,
+            "p50": 3800.183,
+            "p95": 4174.654,
+            "min": 3768.416,
+            "max": 4174.654
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 2934.8,
+              "p50": 2902.0,
+              "p95": 3195.0,
+              "min": 2879.0,
+              "max": 3195.0
+            },
+            "index_phase": {
+              "average": 905.8,
+              "p50": 895.0,
+              "p95": 979.0,
+              "min": 888.0,
+              "max": 979.0
+            },
+            "internal_total": {
+              "average": 3841.3,
+              "p50": 3800.0,
+              "p95": 4174.0,
+              "min": 3768.0,
+              "max": 4174.0
+            }
+          }
+        },
+        "rust-generic-stress": {
+          "metrics_ms": {
+            "average": 3078.426,
+            "p50": 3083.943,
+            "p95": 3162.567,
+            "min": 2989.155,
+            "max": 3162.567
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 2833.8,
+              "p50": 2844.0,
+              "p95": 2923.0,
+              "min": 2745.0,
+              "max": 2923.0
+            },
+            "index_phase": {
+              "average": 243.7,
+              "p50": 240.0,
+              "p95": 268.0,
+              "min": 238.0,
+              "max": 268.0
+            },
+            "internal_total": {
+              "average": 3077.8,
+              "p50": 3083.0,
+              "p95": 3162.0,
+              "min": 2989.0,
+              "max": 3162.0
+            }
+          }
+        },
+        "cpp-deep-namespace": {
+          "metrics_ms": {
+            "average": 186.161,
+            "p50": 182.675,
+            "p95": 199.633,
+            "min": 181.852,
+            "max": 199.633
+          },
+          "internal_metrics_ms": {
+            "module_count": 1,
+            "parse_phase": {
+              "average": 164.4,
+              "p50": 161.0,
+              "p95": 178.0,
+              "min": 161.0,
+              "max": 178.0
+            },
+            "index_phase": {
+              "average": 20.4,
+              "p50": 20.0,
+              "p95": 22.0,
+              "min": 20.0,
+              "max": 22.0
+            },
+            "internal_total": {
+              "average": 185.5,
+              "p50": 182.0,
+              "p95": 199.0,
+              "min": 181.0,
+              "max": 199.0
+            }
+          }
+        }
+      },
+      "source_line_query_ms": {
+        "first_run": 0.986308,
+        "average": 0.9878746999999999,
+        "p50": 0.9891329999999999,
+        "p95": 1.00078,
+        "min": 0.977435,
+        "max": 1.00078
+      }
+    },
+    "query_result": {
+      "source": {
+        "path": "/home/runner/work/ghostscope/ghostscope/scripts/dwarf-perf/corpus/src/query-hotspot/query_hotspot.c",
+        "line": 119
+      },
+      "address_count": 1,
+      "total_variables": 16,
+      "first_address": "0x40164f"
+    }
+  },
+  {
     "generated_at": "2026-12-16T14:22:54Z",
     "sha": "2b651e5f4b95d80455f83dd3bc8097857bfe6b12",
     "sha_short": "2b651e5f4b95",
