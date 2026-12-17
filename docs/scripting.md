@@ -84,15 +84,18 @@ trace rust_global_program::math::do_stuff {
     print "Qualified function called";
 }
 
-// In script files, quote names containing parameters, templates, spaces,
-// or Rust symbol hashes/disambiguators.
-trace "ns1::Foo::bar(int)" {
+// Select a C++ overload. The quoted form "ns1::Foo::bar(int)" also works.
+trace ns1::Foo::bar(int) {
     print "C++ method called";
 }
 ```
 
-Qualified names use `::` between identifiers. Quoted function names are passed
-to symbol lookup without the surrounding quotes, preserving all other characters.
+Use `::` for scopes. An explicit signature such as `demo::Api::probe(int) const &`
+must match the demangled parameter types, template arguments and method
+qualifiers. If it fails, check the suggested signatures. A bare function
+name can select several overloads. Quote operator names, complex declarators
+and Rust symbol hashes. For syntax outside the C++ parser, copy the exact
+demangled spelling, for example `trace "demo::Api::operator()(int) const"`.
 
 #### Function in a Specific Module
 
@@ -109,8 +112,8 @@ trace /opt/app/libbar.so:"ns::Handler::run(int, double)" {
 
 The module is a full path or a unique path suffix, using the same rules as
 module-qualified addresses. Unknown or ambiguous modules fail before function
-lookup; a missing function never falls back to another module. Put quotes around
-only the function name when it contains spaces, parameters, or templates. Rust
+lookup. A missing function never falls back to another module. If you use
+quotes, put them around only the function name. Rust
 and C++ `::` names keep their existing meaning. Module-qualified wildcard targets
 are not supported.
 
@@ -165,7 +168,7 @@ GhostScope's script syntax is source-language agnostic, but real-world support d
 Practical guidance:
 - Prefer C targets when you need the highest success rate for complex DWARF expressions.
 - GhostScope recognizes `DW_OP_form_tls_address`, which is used for both static and dynamic TLS. Runtime address resolution currently supports executable static TLS on x86_64 and AArch64; dynamic/shared-library TLS is not modeled yet.
-- C++ remains primarily DWARF-layout aware.
+- For C++ strings and vectors, see [libstdc++ values](#libstdc-values).
 - Rust support is determined from each target type's language, identity, and
   validated DWARF layout. A rustc release parsed from `DW_AT_producer` is only
   advisory metadata; it never establishes a private layout by itself.
@@ -478,6 +481,27 @@ trace main.cpp:112 {
 - Reading `T&` or a bound `T&&` reads the object. `&ref` yields its address. Here `ptr` has type `Point*&`, so `ptr->y` selects the pointed-to object's member.
 - Scoped enumerators such as `ns::State::Ready` have no address. Direct comparisons require the same scoped enum type on both sides. Use `nullptr` only in `==` or `!=` comparisons with a pointer. A script variable named `nullptr` takes precedence.
 
+#### libstdc++ values
+
+Try this with the same C++ fixture.
+
+```ghostscope
+trace ns1::Foo::bar(int) {
+    print ns1::Box<ns1::Box<int>>::count;
+    print "{} {}", ns1::short_text, ns1::bytes;
+    print ns1::ids;
+    let i = 1;
+    if ns1::ids[i] == -20 {
+        print "{} {}", ns1::rows[i].y, &ns1::ids[i];
+    }
+}
+```
+
+- The static member is 37. Only already instantiated template scopes followed by `::` are accepted in value paths.
+- The strings print as `"tiny" "a\0\xff"`. GhostScope reads `std::string` (new ABI) and `std::string_view` by byte length, including embedded zeros. Short and heap strings use the same read plan.
+- The vector prints as `[10, -20, 30]`. The last line prints 42 and the second element's address. The capture limit can truncate a display. Indexing uses the live length, so a valid index remains usable past the displayed prefix.
+- Out-of-range indices and inconsistent vector pointers produce an access error. If DWARF cannot prove the layout, ordinary printing can fall back to raw fields, and indexing is rejected. With Clang, try rebuilding with `-g -fstandalone-debug`. See [value diagnostics](value-diagnostics.md).
+
 #### Explicit Casts
 
 Use `cast(expr, "TYPE")` to force GhostScope to interpret an expression as a different type. This is most useful when a value is an address, `void*`, or otherwise lacks the precise DWARF type you want to inspect.
@@ -494,7 +518,7 @@ Cast type names are resolved from DWARF type names. Treat the DWARF `DW_AT_name`
 
 Base types such as `int`, `unsigned int`, `bool`, `float`, and `double` also commonly exist in DWARF as base-type DIEs. GhostScope accepts common builtin spellings for convenience, and scalar casts can still be useful for width, signedness, and boolean normalization. The main value of `cast`, however, is user-defined and layout-bearing types: structs, classes, unions, enums, typedefs, pointers, and arrays. Those types let GhostScope use DWARF member offsets and element layout to read meaningful fields from memory.
 
-Type lookup is scoped by module. A module is the runtime-loaded ELF object that owns the trace point: the main executable or a shared library, not a source file, package, namespace, or Rust crate. Resolution first checks the current trace module, then falls back to other loaded modules that have DWARF information.
+Type lookup is scoped by module. A module is the runtime-loaded ELF object that owns the trace point: the main executable or a shared library, not a source file, package, namespace, or Rust crate. Qualified C++ names and template types such as `cast(addr, "demo::Box<demo::Box<int>> const*")` require a unique definition in the current module. For plain names, lookup first checks that module, then falls back to other loaded modules that have DWARF information.
 
 Name collisions are possible when different modules define the same type name, for example a main executable and a shared library both defining `struct request`. In that case, the type in the current trace module wins. If the type exists in exactly one other loaded module, GhostScope may resolve that fallback match; if multiple fallback modules match, `cast` reports an ambiguity instead of picking one arbitrarily. There is no explicit `module=` or module-qualified cast syntax yet; future versions may add it for cross-module disambiguation.
 

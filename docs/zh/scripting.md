@@ -74,6 +74,8 @@ trace calculate_something {
 }
 ```
 
+C++ 可以直接指定重载，例如 `trace demo::Api::probe(int) const &`。参数类型、模板实参和成员函数限定符都要与反混淆后的符号匹配。匹配失败时可查看候选签名。省略参数列表时可能选中多个重载。运算符、复杂声明和带哈希的 Rust 符号请加引号。超出解析范围的签名应照抄反混淆后的完整拼写，例如 `trace "demo::Api::operator()(int) const"`。
+
 #### 源代码行
 ```ghostscope
 // 追踪特定文件和行号
@@ -101,8 +103,7 @@ trace /opt/app/libbar.so:"ns::Handler::run(int, double)" {
 ```
 
 模块支持完整路径或唯一的路径后缀，与模块限定地址使用相同规则。模块不存在或
-后缀有歧义时直接报错；函数不存在时不会回退到其他模块。函数名含空格、参数或
-模板时，只给函数名加双引号。Rust/C++ 的 `::` 名称保持原有含义。
+后缀有歧义时直接报错。函数不存在时不会回退到其他模块。使用双引号时只包住函数名。Rust/C++ 的 `::` 名称保持原有含义。
 暂不支持模块限定的通配符目标。
 
 普通 `-t` 会话中，模块必须匹配指定目标，同时使用 `-p` 时也一样。要在一个脚本
@@ -142,7 +143,7 @@ GhostScope 的脚本语法本身与源语言无关，但实际效果取决于被
 实践建议：
 - 需要较高成功率的复杂 DWARF 表达式时，优先选择 C 目标。
 - GhostScope 能识别 `DW_OP_form_tls_address`，这个操作既会用于 static TLS，也会用于 dynamic TLS。运行时地址解析目前支持 x86_64 和 AArch64 可执行文件 static TLS；dynamic/shared-library TLS 尚未建模。
-- C++ 目前仍主要按 DWARF 布局访问。
+- C++ 字符串和向量的支持范围见 [libstdc++ 值展示](#libstdc-值展示)。
 - Rust 支持根据每个目标类型的源语言、类型身份和经过验证的 DWARF 布局
   决定。从 `DW_AT_producer` 解析出的 rustc 版本只作为提示性元数据；
   它本身不能证明任何私有布局。
@@ -433,6 +434,27 @@ trace main.cpp:112 {
 - `T&` 和已绑定的 `T&&` 读取被引用的对象，`&ref` 取得对象地址。例子中的 `ptr` 是 `Point*&`，可用 `ptr->y` 访问对象。
 - `ns::State::Ready` 只提供值，不能取地址。直接比较作用域枚举时，双方必须属于同一枚举类型。空指针常量 `nullptr` 仅支持与指针做 `==` 和 `!=` 比较，已有的同名脚本变量优先。
 
+#### libstdc++ 值展示
+
+同一个 C++ 测试程序还可以运行以下脚本。
+
+```ghostscope
+trace ns1::Foo::bar(int) {
+    print ns1::Box<ns1::Box<int>>::count;
+    print "{} {}", ns1::short_text, ns1::bytes;
+    print ns1::ids;
+    let i = 1;
+    if ns1::ids[i] == -20 {
+        print "{} {}", ns1::rows[i].y, &ns1::ids[i];
+    }
+}
+```
+
+- 静态成员的值是 37。值路径中，模板实例后面要紧跟 `::`，只能访问目标程序已有的实例。
+- 字符串输出为 `"tiny" "a\0\xff"`。按字节长度读取新版 ABI 的 `std::string` 和 `std::string_view`，保留内嵌的零字节。短字符串和堆字符串使用同一套读取逻辑。
+- 向量输出为 `[10, -20, 30]`。最后一行打印 42 和第二个元素的地址。采集上限可以截断展示内容。下标按运行时长度检查，仍可读取未展示的有效元素。
+- 下标越界或向量指针关系异常时报告访问错误。DWARF 不足以验证布局时，普通打印可回退到原始字段，下标访问会被拒绝。使用 Clang 时可尝试加上 `-g -fstandalone-debug` 重新编译。详见[值诊断](value-diagnostics.md)。
+
 #### 显式类型转换
 
 使用 `cast(expr, "TYPE")` 可以强制 GhostScope 将表达式解释成另一种类型。这个能力最适合用于地址、`void*`，或者当前 DWARF 类型不够精确但用户明确知道内存真实布局的场景。
@@ -449,7 +471,7 @@ trace handle_request {
 
 `int`、`unsigned int`、`bool`、`float`、`double` 这类普通基础类型在 DWARF 里通常也会以 base type DIE 的形式存在。GhostScope 也接受常见 builtin 写法作为便利入口，标量 cast 在宽度、符号和布尔归一化这类场景仍然有用。不过 `cast` 的主要价值是用户自定义且带布局信息的类型：结构体、类、联合体、枚举、typedef、指针和数组。只有这些类型才能让 GhostScope 依据 DWARF 的成员偏移和元素布局，从内存中读出有意义的字段。
 
-类型解析按模块作用域进行。这里的“模块”指运行时加载的 ELF object：主可执行文件或共享库；不是源码文件、包名、namespace 或 Rust crate。解析会先查当前 trace 命中的模块，再回退到其他带 DWARF 信息的已加载模块。
+类型解析按模块作用域进行。这里的“模块”指运行时加载的 ELF object：主可执行文件或共享库；不是源码文件、包名、namespace 或 Rust crate。C++ 限定名称和模板类型（如 `cast(addr, "demo::Box<demo::Box<int>> const*")`）要求当前模块有唯一定义。普通名称会先查当前 trace 命中的模块，再回退到其他带 DWARF 信息的已加载模块。
 
 不同模块可能定义同名类型，例如主可执行文件和某个共享库都定义了 `struct request`。这种碰撞场景下，当前 trace 模块里的类型优先。如果该类型只存在于另一个已加载模块，GhostScope 可能解析到那个 fallback 结果；如果多个 fallback 模块同时命中，`cast` 会报告歧义，而不是随意选择一个。目前还没有显式 `module=` 或模块限定的 cast 语法；后续版本可能会加入，用于跨模块消歧。
 
