@@ -408,6 +408,31 @@ impl Access {
                 .project_resolved_type(ty, segment, prefix.module_path.as_deref())
                 .map_err(|e| e.to_string())
         };
+        // Both native and unwrapped receivers expose the referenced object,
+        // including when the caller takes the member's address.
+        let project_member = |record: &ResolvedType,
+                              member: &VariableAccessSegment,
+                              steps: &mut Vec<BoundStep>|
+         -> Result<ResolvedType, String> {
+            let projected = project(record, member)?;
+            let TypeProjectionLayout::Member { offset } = projected.layout else {
+                return Err("expected a member projection".into());
+            };
+            steps.push(BoundStep::Offset(offset));
+            let ty = projected.resolved_type;
+            if matches!(
+                strip_type_aliases(&ty.summary),
+                TypeInfo::PointerType { .. }
+            ) {
+                if let Some(id) = ty.identity.layout_dwarf_id() {
+                    if let Some(target) = analyzer.cpp_referent(id).map_err(|e| e.to_string())? {
+                        steps.push(BoundStep::LoadPointer(ty.summary));
+                        return Ok(target);
+                    }
+                }
+            }
+            Ok(ty)
+        };
         for step in self.tail {
             let pointer = matches!(
                 strip_type_aliases(&current.summary),
@@ -468,15 +493,8 @@ impl Access {
                 let (result, member) = cpp::bind_object(object, step, &mut steps)?;
                 current = result;
                 if let Some(member) = member {
-                    let projected = project(
-                        &current,
-                        &member.on_record(true).map_err(|e| e.to_string())?,
-                    )?;
-                    let TypeProjectionLayout::Member { offset } = projected.layout else {
-                        return Err("expected member after ->".into());
-                    };
-                    steps.push(BoundStep::Offset(offset));
-                    current = projected.resolved_type;
+                    let member = member.on_record(true).map_err(|e| e.to_string())?;
+                    current = project_member(&current, &member, &mut steps)?;
                 }
                 continue;
             }
@@ -505,25 +523,7 @@ impl Access {
                         current =
                             project(&current, &VariableAccessSegment::Dereference)?.resolved_type;
                     }
-                    let projected = project(&current, &member)?;
-                    let TypeProjectionLayout::Member { offset } = projected.layout else {
-                        return Err("expected a member projection".into());
-                    };
-                    steps.push(BoundStep::Offset(offset));
-                    current = projected.resolved_type;
-                    if matches!(
-                        strip_type_aliases(&current.summary),
-                        TypeInfo::PointerType { .. }
-                    ) {
-                        if let Some(id) = current.identity.layout_dwarf_id() {
-                            if let Some(target) =
-                                analyzer.cpp_referent(id).map_err(|e| e.to_string())?
-                            {
-                                steps.push(BoundStep::LoadPointer(current.summary));
-                                current = target;
-                            }
-                        }
-                    }
+                    current = project_member(&current, &member, &mut steps)?;
                 }
             }
         }

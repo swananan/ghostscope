@@ -29,6 +29,12 @@ std::shared_ptr<Request> request(new Request{"POST", "/find", {10, 20, 30}, User
 std::weak_ptr<Request> weak = request, expired = std::make_shared<Request>();
 std::unique_ptr<User> ptr(new User{51});
 std::reference_wrapper<User> ref = *ptr;
+struct Holder {
+    int &number;
+};
+int number = 73;
+std::shared_ptr<Holder> shared_holder(new Holder{number});
+std::optional<Holder> optional_holder{Holder{number}};
 std::optional<int> missing;
 std::optional<std::vector<User>> no_group;
 std::unique_ptr<std::string> label = std::make_unique<std::string>("ready");

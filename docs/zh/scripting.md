@@ -137,13 +137,13 @@ GhostScope 的脚本语法本身与源语言无关，但实际效果取决于被
 | 源语言 | 支持程度 | 当前现状 |
 | --- | --- | --- |
 | C | 最好 | 这是当前的主要优化目标。局部变量、全局变量、x86_64 可执行文件中的 static 线程局部变量、指针、数组、结构体、枚举和 C 字符串这类 C 风格布局，与现有 DWARF 读取和脚本运算最匹配。 |
-| C++ | 部分支持 | 函数和全局变量支持符号反混淆。支持原生指针的 `->`、非虚基类、限定名称、作用域枚举、引用、`this` 和 `nullptr` 比较。依赖目标 DWARF。 |
+| C++ | 部分支持 | 支持按签名选择重载、非虚基类、限定名称、作用域枚举、引用、`this` 和 `nullptr` 比较。[libstdc++ 只读操作](#c-只读操作)要求 DWARF 能验证对象布局。 |
 | Rust | 定向支持 | 见 [Rust 值详情](#rust-值展示)。 |
 
 实践建议：
 - 需要较高成功率的复杂 DWARF 表达式时，优先选择 C 目标。
 - GhostScope 能识别 `DW_OP_form_tls_address`，这个操作既会用于 static TLS，也会用于 dynamic TLS。运行时地址解析目前支持 x86_64 和 AArch64 可执行文件 static TLS；dynamic/shared-library TLS 尚未建模。
-- C++ 字符串和向量的支持范围见 [libstdc++ 值展示](#libstdc-值展示)。
+- C++ 智能指针、字符串和容器的支持范围见 [libstdc++ 值展示](#libstdc-值展示)。
 - Rust 支持根据每个目标类型的源语言、类型身份和经过验证的 DWARF 布局
   决定。从 `DW_AT_producer` 解析出的 rustc 版本只作为提示性元数据；
   它本身不能证明任何私有布局。
@@ -410,9 +410,9 @@ print obj.field.items[i + 1];
 ```
 
 提示：
-- `ptr.field` 保留自动解引用行为。`ptr->field` 要求原生指针并解引用一次。打印指针本身仍显示地址，打印 `*ptr` 才显示所指对象。
-- 在 C++ 中，派生类的同名成员会隐藏基类成员。可用 `obj.Base::field`、`ptr->Base::field` 或 `ptr->ns::Base::field` 选择非虚基类。如果两个基类都有 `id`，可写 `print "{} {}", p->Left::id, p->Right::id;`。无法唯一确定子对象时编译失败。暂不支持虚基类偏移或重载的 `operator->`。位域可以读取，但不能单独取地址。
-- 数组访问：已支持数组索引，如顶层 `arr[index]`、“链尾”`a.b.c[index]`，以及数组元素后继续取成员的 `arr[index].field` 或 `a.b[index].c`，其中 `index` 可以是整数字面量，也可以是 `i + 1` 这类整数表达式。`&arr[i]`、`&a.b.c[i]` 这类取地址形式可以按指针打印，也可以用于内存格式化（`{:x.N}`/`{:s.N}`）或作为 `memcmp` 参数。多维数组支持混合常量/表达式下标（`matrix[i][2]`、`cube[i][j][k]`）、成员访问（`obj.cells[i][j].field`）和取地址（`&matrix[i][j]`）。部分索引（`matrix[i]`）可打印整行，行指针按行大小计算步长。布局必须连续、按行优先、下界为零，且内层维度大小已知；暂不支持运行时内层维度、显式 DWARF stride 和列优先布局。与一维索引一样，不进行下标越界检查，请确保索引位于目标数组范围内。
+- `ptr.field` 保留自动解引用行为。对原生指针，`ptr->field` 解引用一次。在 C++ 中，`->` 还支持已验证布局的 `unique_ptr`、`shared_ptr` 和 `optional`。打印指针本身仍显示地址，打印 `*ptr` 才显示所指对象。
+- 在 C++ 中，派生类的同名成员会隐藏基类成员。可用 `obj.Base::field`、`ptr->Base::field` 或 `ptr->ns::Base::field` 选择非虚基类。如果两个基类都有 `id`，可写 `print "{} {}", p->Left::id, p->Right::id;`。无法唯一确定子对象时编译失败。暂不支持虚基类偏移或用户自定义的 `operator->`。位域可以读取，但不能单独取地址。
+- 数组访问：已支持数组索引，如顶层 `arr[index]`、“链尾”`a.b.c[index]`，以及数组元素后继续取成员的 `arr[index].field` 或 `a.b[index].c`，其中 `index` 可以是整数字面量，也可以是 `i + 1` 这类整数表达式。`&arr[i]`、`&a.b.c[i]` 这类取地址形式可以按指针打印，也可以用于内存格式化（`{:x.N}`/`{:s.N}`）或作为 `memcmp` 参数。多维数组支持混合常量/表达式下标（`matrix[i][2]`、`cube[i][j][k]`）、成员访问（`obj.cells[i][j].field`）和取地址（`&matrix[i][j]`）。部分索引（`matrix[i]`）可打印整行，行指针按行大小计算步长。布局必须连续、按行优先、下界为零，且内层维度大小已知；暂不支持运行时内层维度、显式 DWARF stride 和列优先布局。原生数组和裸指针下标不做越界检查。[libstdc++ 序列操作](#c-只读操作)按逻辑长度检查下标。
 
 #### C++ 名称、对象和引用
 
@@ -454,6 +454,40 @@ trace ns1::Foo::bar(int) {
 - 字符串输出为 `"tiny" "a\0\xff"`。按字节长度读取新版 ABI 的 `std::string` 和 `std::string_view`，保留内嵌的零字节。短字符串和堆字符串使用同一套读取逻辑。
 - 向量输出为 `[10, -20, 30]`。最后一行打印 42 和第二个元素的地址。采集上限可以截断展示内容。下标按运行时长度检查，仍可读取未展示的有效元素。
 - 下标越界或向量指针关系异常时报告访问错误。DWARF 不足以验证布局时，普通打印可回退到原始字段，下标访问会被拒绝。使用 Clang 时可尝试加上 `-g -fstandalone-debug` 重新编译。详见[值诊断](value-diagnostics.md)。
+
+#### C++ 只读操作
+
+GhostScope 用 DWARF 确认接收者的类型和布局，通过读取内存求值，不调用目标进程中的代码。对 C++20 测试程序运行下面的脚本，会输出 `"/find" 3` 和用户 ID `42`。
+
+```ghostscope
+trace api::Server::handle(const std::shared_ptr<api::Request>&) {
+    if request != nullptr && request->method == "POST" {
+        print "{} {}", request->url, request->headers.size();
+        if request->user.has_value() {
+            print request->user->id;
+        }
+    }
+}
+```
+
+| 已验证的 libstdc++ 类型 | 支持的表达式 |
+| --- | --- |
+| `unique_ptr`、`shared_ptr` | `get()`、`*p`、`p->field`、`== nullptr`、`!= nullptr`。共享指针还支持 `use_count()`。 |
+| `weak_ptr`、`reference_wrapper` | `weak.use_count()`、`weak.expired()`、`ref.get().field`。弱指针不能锁定或解引用。 |
+| `optional`、`variant` | `opt.has_value()`、`opt.value()`、`*opt`、`opt->field`、`v.index()`。打印时选择当前生效的分支。 |
+| `pair`、`tuple` | `p.first`、`p.second`、`t.0`、`t.1` |
+| `string`、`string_view`、`vector`、`array`、`span`、`deque` | `size()`、`empty()`、`front()`、`back()`、`[i]`。连续存储还支持 `data()`，向量支持 `capacity()`，字符串支持 `length()`。 |
+| `map`、`set`、`list`、`unordered_map`、`unordered_set` | 有界展示、`size()`、`empty()`。哈希容器的展示顺序不固定。 |
+
+字符串的 `==` 和 `!=` 先比较长度，再逐字节比较，保留内嵌的零字节。任一侧可以是字面量。字面量不能超过 `ebpf.compare_cap`。两个运行时字符串等长且超过限制时，条件求值和直接打印比较结果都会报告 `ExprError`。出现这个错误时，不能依赖同时打印的布尔值。
+
+对 `optional<vector<T>>`，`opt->size()` 和 `(*opt).size()` 执行相同的检查。无值的 `variant` 调用 `index()` 返回 `size_t(-1)`。`array<T, 0>` 的 `data()` 返回空指针，零长度的 span 保留传入的指针。
+
+打印 `std::variant` 的当前值时，最多支持 32 个候选类型。GhostScope 会按顺序将 DWARF 中的模板参数与 libstdc++ 的存储布局逐项核对。类型列表缺失或布局不符时，GhostScope 会跳过当前值的解码。`index()` 只需验证索引字段。
+
+空指针解引用、读取空的可选值、下标越界、对空序列取首尾元素都会报告访问错误。可用 `&&` 先检查前置条件。可以对有效元素取地址，不能对计算出的长度或指针结果取地址。
+
+`vector<string>`、`map<string, int>`、`vector<shared_ptr<Request>>` 和 `optional<vector<User>>` 等嵌套展示共享采集字节预算。智能指针展示其存储的指针。定长数组、固定长度的 span、双端队列和节点容器最多展示 8 个元素，采集预算可能进一步缩短输出。查找树中下一个元素时最多跟随 8 次链接，超限或链接无效时停止读取。采集不会锁定容器或延长对象生命周期。
 
 #### 显式类型转换
 
