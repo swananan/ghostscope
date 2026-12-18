@@ -12,6 +12,10 @@ pub(crate) mod binary;
 pub(crate) mod dwarf_expr;
 pub(crate) mod index;
 pub(crate) mod language;
+pub use language::cpp::containers::{BlockCursor, Traversal, TraversalLayout};
+pub use language::cpp::object::{
+    Extent as SequenceExtent, HandleKind, Object as CppObject, Sequence as SequenceLayout,
+};
 pub(crate) mod loader;
 pub(crate) mod objfile;
 pub(crate) mod parser;
@@ -38,6 +42,7 @@ pub use runtime_unwind::{
     load_runtime_backtrace_metadata, RuntimeBacktraceLoadBudget, RuntimeBacktraceMetadata,
     RuntimeTextSymbol,
 };
+pub use type_syntax::cpp::{qualified_name as cpp_qualified_name, Signature as CppSignature};
 
 // Re-export essential core and semantic support types.
 pub use core::{
@@ -56,20 +61,21 @@ pub use semantics::{
     BpfRecoveryKind, BpfRecoveryPlan, BpfUnwindRowPlan, BpfUnwindRowRejection, CfaRulePlan,
     CompactUnwindRow, CompactUnwindStats, CompactUnwindTable, CompilationUnitMetadata,
     FunctionParameter, HashTableBucketSource, IndexableElementLayout, InlineFrame,
-    LvalueAddressPlan, MemberLayout, PcContext, PcLineInfo, PcRange, PlannedAddress,
-    PlannedAddressKind, PlannedPiece, PlannedPieceSource, PlannedValue, ProducerInfo,
-    ProjectedValueRead, ProjectedValueStep, ProjectedViewField, ProjectedViewFieldCapture,
-    RegisterRecoveryPlan, ResolvedType, RingSequenceLength, RuntimeComputedExpr,
-    RuntimeComputedKind, RustcVersion, SemanticType, SourceLanguage, SyntheticTypeKind,
-    TypeIdentity, TypeLayoutError, TypeOrigin, TypeProjection, TypeProjectionLayout,
-    UnwindDiagnostic, UnwindDiagnosticKind, ValueAdapterOutcome, ValueAdapterReport,
-    ValueAdapterStage, ValueCapturePlan, ValueHashTableField, ValueNestedFieldPlan,
-    ValueNestedHashTableFieldPlan, ValueNestedPlan, ValueNestedVariantCondition,
-    ValueNestedVariantFieldPlan, ValueReadPlan, ValueReadPlanOptions, ValueReadPlanResolution,
-    VariableAccessPath, VariableAccessSegment, VariableLookupError, VariableLoweringKind,
-    VariableLoweringPlan, VariableMaterialization, VariableMaterializationPlan, VariablePlan,
-    VariableQueryDiagnostic, VariableReadPlan, VisibleVariable, VisibleVariablesResult,
-    DEFAULT_VALUE_ADAPTER_NESTING_DEPTH, MAX_VALUE_ADAPTER_NESTING_DEPTH,
+    LvalueAddressPlan, MemberBase, MemberLayout, PcContext, PcLineInfo, PcRange, PlannedAddress,
+    PlannedAddressKind, PlannedPiece, PlannedPieceSource, PlannedValue, PointerRangeLayout,
+    ProducerInfo, ProjectedValueRead, ProjectedValueStep, ProjectedViewField,
+    ProjectedViewFieldCapture, RegisterRecoveryPlan, ResolvedType, RingSequenceLength,
+    RuntimeComputedExpr, RuntimeComputedKind, RustcVersion, SemanticType, SourceLanguage,
+    SyntheticTypeKind, TypeIdentity, TypeLayoutError, TypeOrigin, TypeProjection,
+    TypeProjectionLayout, UnwindDiagnostic, UnwindDiagnosticKind, ValueAdapterOutcome,
+    ValueAdapterReport, ValueAdapterStage, ValueCapturePlan, ValueHashTableField,
+    ValueNestedFieldPlan, ValueNestedHashTableFieldPlan, ValueNestedPlan,
+    ValueNestedVariantCondition, ValueNestedVariantFieldPlan, ValueReadPlan, ValueReadPlanOptions,
+    ValueReadPlanResolution, VariableAccessPath, VariableAccessSegment, VariableLookupError,
+    VariableLoweringKind, VariableLoweringPlan, VariableMaterialization,
+    VariableMaterializationPlan, VariablePlan, VariableQueryDiagnostic, VariableReadPlan,
+    VisibleVariable, VisibleVariablesResult, DEFAULT_VALUE_ADAPTER_NESTING_DEPTH,
+    MAX_VALUE_ADAPTER_NESTING_DEPTH,
 };
 
 pub use semantics::{

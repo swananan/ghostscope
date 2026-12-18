@@ -8,7 +8,7 @@ type SymbolsByName = HashMap<String, Vec<gimli::DebugInfoOffset>>;
 
 /// Name accelerator used only to select compilation units.
 ///
-/// GNU pubnames can omit local names and collapse overloads. GDB2 debug_names
+/// GNU pubnames can omit local names and collapse overloads. GDB debug_names
 /// can attribute imported DIEs to a containing CU in a different object. Neither
 /// is a cooked query result: materialize the selected CUs before querying DWARF.
 #[derive(Debug, Default)]

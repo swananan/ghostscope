@@ -2,6 +2,7 @@
 
 pub mod ebpf;
 pub mod script;
+mod sema;
 
 use crate::script::compiler::AstCompiler;
 use ebpf::context::CodeGenError;

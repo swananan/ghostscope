@@ -39,9 +39,20 @@ limits plus a shared byte budget. B-Tree key/value adapters do not yet compose.
 See [Rust Value Presentation](scripting.md#rust-value-presentation) for the
 current type list, formatting behavior, and nesting boundary.
 
-**C++** remains primarily DWARF-layout-oriented. Simple C-like layouts work
-best; broader standard-library and language-specific semantics are not modeled
-yet.
+**C++** member access requires a unique path with static offsets in DWARF.
+Qualify ambiguous fields with a base name such as `p->Left::id`. Virtual base
+offsets and invoking methods or overloaded operators are unsupported.
+[libstdc++ values](scripting.md#libstdc-values) require verified 64-bit layouts.
+The [read-only operations](scripting.md#read-only-c-operations) interpret
+verified libstdc++ fields, including new-ABI strings. They exclude
+`vector<bool>`, libc++, arbitrary methods, associative lookup and weak-pointer
+locking. Nested displays share a capture budget. Reads of changing objects
+may be inconsistent. Lookup does not expand `using` directives, instantiate
+templates or perform implicit conversions. References require a recoverable 64-bit
+object address. GCC can split an object into scalars and emit only
+`DW_OP_GNU_parameter_ref`, leaving the receiver or reference address unavailable.
+With GCC 13.3, the [example](scripting.md#c-names-objects-and-references)
+reproduces this at `-g -O2` and compiles with `-g -O2 -fno-ipa-sra`.
 
 For interpreted languages (Lua, Python, Ruby, etc.), only the interpreter
 itself can be traced because interpreters are typically implemented in compiled

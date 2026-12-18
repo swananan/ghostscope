@@ -135,6 +135,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map(Path::to_path_buf)
             .or(fallback_module_path);
         DynamicTypeInfo {
+            computed: false,
             resolved_type,
             type_module_path,
         }
@@ -526,149 +527,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         )))
     }
 
-    pub(crate) fn integer_literal_value(expr: &Expr) -> Option<i64> {
-        use crate::script::ast::BinaryOp as BO;
-        use crate::script::ast::Expr as E;
-
-        match expr {
-            E::Int(value) => Some(*value),
-            E::BinaryOp {
-                left,
-                op: BO::Add,
-                right,
-            } => {
-                Self::integer_literal_value(left)?.checked_add(Self::integer_literal_value(right)?)
-            }
-            E::BinaryOp {
-                left,
-                op: BO::Subtract,
-                right,
-            } => {
-                Self::integer_literal_value(left)?.checked_sub(Self::integer_literal_value(right)?)
-            }
-            E::BinaryOp {
-                left,
-                op: BO::Multiply,
-                right,
-            } => {
-                Self::integer_literal_value(left)?.checked_mul(Self::integer_literal_value(right)?)
-            }
-            E::BinaryOp {
-                left,
-                op: BO::Divide,
-                right,
-            } => {
-                Self::integer_literal_value(left)?.checked_div(Self::integer_literal_value(right)?)
-            }
-            E::BinaryOp {
-                left,
-                op: BO::Modulo,
-                right,
-            } => {
-                Self::integer_literal_value(left)?.checked_rem(Self::integer_literal_value(right)?)
-            }
-            E::BinaryOp {
-                left,
-                op: BO::BitAnd,
-                right,
-            } => Some(Self::integer_literal_value(left)? & Self::integer_literal_value(right)?),
-            E::BinaryOp {
-                left,
-                op: BO::BitXor,
-                right,
-            } => Some(Self::integer_literal_value(left)? ^ Self::integer_literal_value(right)?),
-            E::BinaryOp {
-                left,
-                op: BO::BitOr,
-                right,
-            } => Some(Self::integer_literal_value(left)? | Self::integer_literal_value(right)?),
-            E::BinaryOp {
-                left,
-                op: BO::ShiftLeft,
-                right,
-            } => {
-                let shift = u32::try_from(Self::integer_literal_value(right)?).ok()?;
-                Self::integer_literal_value(left)?.checked_shl(shift)
-            }
-            E::BinaryOp {
-                left,
-                op: BO::ShiftRight,
-                right,
-            } => {
-                let shift = u32::try_from(Self::integer_literal_value(right)?).ok()?;
-                Self::integer_literal_value(left)?.checked_shr(shift)
-            }
-            E::UnaryBitNot(inner) => Some(!Self::integer_literal_value(inner)?),
-            _ => None,
-        }
-    }
-
-    pub(in crate::ebpf) fn pointer_arithmetic_parts(expr: &Expr) -> Option<(&Expr, i64)> {
-        use crate::script::ast::Expr as E;
-
-        fn collect_offset(expr: &Expr, acc: i64) -> Option<(&Expr, i64)> {
-            use crate::script::ast::BinaryOp as BO;
-            use crate::script::ast::Expr as E;
-
-            match expr {
-                E::BinaryOp {
-                    left,
-                    op: BO::Add,
-                    right,
-                } => match (&**left, &**right) {
-                    (ptr_side, int_expr)
-                        if EbpfContext::<'static, 'static>::integer_literal_value(int_expr)
-                            .is_some() =>
-                    {
-                        let index =
-                            EbpfContext::<'static, 'static>::integer_literal_value(int_expr)?;
-                        collect_offset(ptr_side, acc.checked_add(index)?)
-                    }
-                    (int_expr, ptr_side)
-                        if EbpfContext::<'static, 'static>::integer_literal_value(int_expr)
-                            .is_some() =>
-                    {
-                        let index =
-                            EbpfContext::<'static, 'static>::integer_literal_value(int_expr)?;
-                        collect_offset(ptr_side, acc.checked_add(index)?)
-                    }
-                    _ => Some((expr, acc)),
-                },
-                E::BinaryOp {
-                    left,
-                    op: BO::Subtract,
-                    right,
-                } => match &**right {
-                    int_expr
-                        if EbpfContext::<'static, 'static>::integer_literal_value(int_expr)
-                            .is_some() =>
-                    {
-                        let index =
-                            EbpfContext::<'static, 'static>::integer_literal_value(int_expr)?;
-                        collect_offset(left, acc.checked_sub(index)?)
-                    }
-                    _ => Some((expr, acc)),
-                },
-                _ => Some((expr, acc)),
-            }
-        }
-
-        let E::BinaryOp { .. } = expr else {
-            return None;
-        };
-
-        let (base, index) = collect_offset(expr, 0)?;
-        match base {
-            E::BinaryOp { .. } => None,
-            _ => Some((base, index)),
-        }
-    }
-
     pub(in crate::ebpf) fn pointer_arithmetic_parts_expanding_aliases(
         &self,
         expr: &Expr,
     ) -> Result<Option<(Expr, i64)>> {
-        let Some((base, index)) = Self::pointer_arithmetic_parts(expr) else {
+        let Some((base, index)) = crate::sema::pointer_arithmetic_parts(expr) else {
             return Ok(None);
         };
 
@@ -688,7 +551,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             let Some(target) = self.get_alias_variable(name) else {
                 break;
             };
-            if let Some((alias_base, alias_index)) = Self::pointer_arithmetic_parts(&target) {
+            if let Some((alias_base, alias_index)) = crate::sema::pointer_arithmetic_parts(&target)
+            {
                 index = alias_index.checked_add(index).ok_or_else(|| {
                     CodeGenError::TypeError("pointer arithmetic offset overflow".to_string())
                 })?;

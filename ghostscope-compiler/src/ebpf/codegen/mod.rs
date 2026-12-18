@@ -79,6 +79,7 @@ enum ComplexArgSource<'ctx> {
     /// Bounded capture of complete elements through a pointer-and-count
     /// descriptor.
     IndirectSequence {
+        range_capacity: Option<u64>,
         descriptor: RuntimeAddress<'ctx>,
         data_offset: u64,
         data_access_size: ghostscope_dwarf::MemoryAccessSize,

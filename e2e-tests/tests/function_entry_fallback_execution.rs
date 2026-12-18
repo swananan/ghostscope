@@ -352,6 +352,7 @@ mov $101, %edi
 ret
 finish guard_clobber
 function outer_receiver
+nop
 .globl inline_missing_pc, inline_diagnostic_pc, inline_readable_pc
 inline_missing_pc: nop
 inline_diagnostic_pc: nop
@@ -465,8 +466,7 @@ async fn test_function_entry_fallback_rejects_control_flow_but_allows_linear_set
 }
 
 #[tokio::test]
-async fn test_function_entry_fallback_keeps_readable_outer_this_in_inline_scopes(
-) -> anyhow::Result<()> {
+async fn test_function_entry_fallback_respects_cpp_receiver_scope() -> anyhow::Result<()> {
     init();
     let (_dir, binary) = build_fixture()?;
     let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(&binary).await?;
@@ -489,7 +489,9 @@ async fn test_function_entry_fallback_keeps_readable_outer_this_in_inline_scopes
         .attach_to(&target)
         .with_script(
             r#"
-trace inline_missing { print "MISSING:{}", this.value; print "SHADOW:{}", state; }
+trace outer_receiver { print "OUTER:{}", this.value; }
+trace inline_missing { print "SHADOW:{}", state; }
+trace inline_missing { print "MISSING:{}", this.value; }
 trace inline_diagnostic { print "DIAGNOSTIC:{}", this.value; }
 trace inline_readable { print "READABLE:{}", this.value; }
 "#,
@@ -501,7 +503,21 @@ trace inline_readable { print "READABLE:{}", this.value; }
     target.terminate().await?;
     let (exit, stdout, stderr) = result?;
     assert_eq!(exit, 0, "{stdout}\n{stderr}");
-    for (marker, expected) in [("MISSING", 17), ("DIAGNOSTIC", 17), ("READABLE", 93)] {
+    // Both missing locations and malformed location expressions belong to
+    // the inline receiver. Neither should read the enclosing object's 17.
+    for (name, marker) in [
+        ("inline_missing", "MISSING:"),
+        ("inline_diagnostic", "DIAGNOSTIC:"),
+    ] {
+        assert!(!stdout.contains(marker), "{stdout}");
+        assert!(
+            stderr
+                .lines()
+                .any(|line| line.contains(name) && line.contains("Unavailable variable 'this'")),
+            "{stderr}"
+        );
+    }
+    for (marker, expected) in [("OUTER", 17), ("READABLE", 93)] {
         let regex = Regex::new(&format!(r"{marker}:(-?\d+)"))?;
         let samples: BTreeSet<i32> = regex
             .captures_iter(&stdout)

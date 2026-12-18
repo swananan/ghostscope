@@ -154,7 +154,7 @@ impl DwarfAnalyzer {
         Ok(Some((module_path, plan)))
     }
 
-    fn resolve_variable_read_plan_by_offsets_in_module<P: AsRef<Path>>(
+    pub(super) fn resolve_variable_read_plan_by_offsets_in_module<P: AsRef<Path>>(
         &self,
         module_path: P,
         cu_off: gimli::DebugInfoOffset,

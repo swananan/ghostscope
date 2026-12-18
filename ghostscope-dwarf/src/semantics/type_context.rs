@@ -266,7 +266,9 @@ impl TypeIdentity {
                 VariableAccessSegment::Dereference | VariableAccessSegment::ArrayIndex(_) => {
                     Some(inner.as_ref().clone())
                 }
-                VariableAccessSegment::Field(_) | VariableAccessSegment::TupleIndex(_) => None,
+                VariableAccessSegment::Field(_)
+                | VariableAccessSegment::ExplicitMember { .. }
+                | VariableAccessSegment::TupleIndex(_) => None,
             },
             Self::Synthetic {
                 kind: SyntheticTypeKind::Array,
@@ -279,7 +281,9 @@ impl TypeIdentity {
                 VariableAccessSegment::Dereference | VariableAccessSegment::ArrayIndex(_) => {
                     Some(Self::Unknown)
                 }
-                VariableAccessSegment::Field(_) | VariableAccessSegment::TupleIndex(_) => None,
+                VariableAccessSegment::Field(_)
+                | VariableAccessSegment::ExplicitMember { .. }
+                | VariableAccessSegment::TupleIndex(_) => None,
             },
         }
     }
@@ -337,7 +341,9 @@ impl ResolvedType {
                     element.element_type,
                 )
             }
-            VariableAccessSegment::Field(_) | VariableAccessSegment::TupleIndex(_) => return None,
+            VariableAccessSegment::Field(_)
+            | VariableAccessSegment::ExplicitMember { .. }
+            | VariableAccessSegment::TupleIndex(_) => return None,
         };
         let identity = self.identity.project_structural(segment)?;
 

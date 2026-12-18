@@ -17,7 +17,6 @@ highlight = "simplest-path"
 allow-wildcard-paths = true
 skip = [
     { crate = "hashbrown@0.16.1", reason = "gimli and ratatui-core currently use this alongside aya/indexmap's newer hashbrown" },
-    { crate = "object@0.39.1", reason = "aya and aya-obj still use this version without the compression feature" },
     { crate = "syn@2.0.117", reason = "existing proc-macro dependencies use syn 2.x alongside inkwell_internals' syn 3.x" },
 ]
 

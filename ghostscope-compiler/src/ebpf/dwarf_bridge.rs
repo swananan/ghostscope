@@ -7,7 +7,7 @@ use super::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
 use ghostscope_dwarf::{
     AddressOrigin, Availability, EntryValueCase, LvalueAddressPlan, MemoryAccessSize, PlanExprOp,
     PlannedAddress, PlannedAddressKind, RuntimeComputedExpr, SectionType, TypeInfo,
-    VariableAccessPath, VariableAccessSegment, VariableMaterializationPlan, VariableReadPlan,
+    VariableMaterializationPlan, VariableReadPlan,
 };
 use ghostscope_process::module_probe;
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
@@ -491,6 +491,17 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         };
         let addr = self.resolve_planned_address(address, runtime_status_ptr, module_hint)?;
 
+        self.read_address_value(addr, dwarf_type, status_ptr)
+    }
+
+    /// Static locations and indexed lvalues use the same scalar extraction,
+    /// including packed fields and signed bitfield extension.
+    pub(super) fn read_address_value(
+        &mut self,
+        addr: RuntimeAddress<'ctx>,
+        dwarf_type: &TypeInfo,
+        status_ptr: Option<PointerValue<'ctx>>,
+    ) -> Result<BasicValueEnum<'ctx>> {
         if ghostscope_dwarf::is_aggregate_type(dwarf_type) {
             let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
             let as_ptr = self
@@ -1385,31 +1396,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         target_type: target_type.clone(),
                     }
                 }
-                E::ChainAccess(chain) => {
-                    if chain.is_empty() {
-                        return Ok(e.clone());
-                    }
-                    let head = &chain[0];
-                    if ctx.alias_variable_exists(head) {
-                        if !visited.insert(head.clone()) {
-                            return Err(super::context::CodeGenError::TypeError(format!(
-                                "alias cycle detected for '{head}'"
-                            )));
-                        }
-                        if let Some(alias_expr) = ctx.get_alias_variable(head) {
-                            let mut acc = expand_aliases(ctx, &alias_expr, visited, depth + 1)?;
-                            for seg in &chain[1..] {
-                                acc = E::MemberAccess(Box::new(acc), seg.clone());
-                            }
-                            visited.remove(head);
-                            acc
-                        } else {
-                            e.clone()
-                        }
-                    } else {
-                        e.clone()
-                    }
-                }
                 E::BuiltinCall { name, args } => E::BuiltinCall {
                     name: name.clone(),
                     args: args
@@ -1440,60 +1426,105 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         &mut self,
         expr: &crate::script::Expr,
     ) -> Result<Option<VariableReadPlan>> {
-        use crate::script::Expr;
-
         let expanded = self.expand_dwarf_aliases(expr)?;
-        match &expanded {
-            Expr::Variable(var_name) => {
-                if self.variable_exists(var_name) {
-                    return Ok(None);
-                }
-                self.query_dwarf_for_variable_plan(var_name)
-            }
-            Expr::MemberAccess(_, _)
-            | Expr::TupleAccess(_, _)
-            | Expr::ArrayAccess(_, _)
-            | Expr::ChainAccess(_)
-            | Expr::PointerDeref(_) => {
-                if let Some((base, access_path)) = Self::access_path_from_expr(&expanded)? {
-                    if self.variable_exists(&base) {
-                        return Ok(None);
-                    }
-                    self.query_dwarf_for_pc_access_plan(&base, &access_path)
-                } else {
-                    Ok(None)
-                }
-            }
-            _ => Ok(None),
+        let Some(access) = self.plan_access(&expanded)? else {
+            return Ok(None);
+        };
+        if access.is_dynamic() || self.variable_exists(&access.root) {
+            return Ok(None);
         }
+        self.bind_access_prefix(&access)
     }
 
-    /// Infer an access type without evaluating runtime indices. Only the type
-    /// is returned: the representative zero indices must never become reads.
+    pub(in crate::ebpf) fn plan_access(
+        &self,
+        expr: &crate::script::Expr,
+    ) -> Result<Option<crate::sema::Access>> {
+        let Some(mut access) =
+            crate::sema::Access::from_expr(expr).map_err(CodeGenError::TypeError)?
+        else {
+            return Ok(None);
+        };
+        if !self.variable_exists(&access.root) {
+            if let (Some(analyzer), Some(ctx)) = (
+                self.process_analyzer,
+                self.current_compile_time_context.as_ref(),
+            ) {
+                let address = ghostscope_dwarf::ModuleAddress::new(
+                    ctx.module_path.clone().into(),
+                    ctx.pc_address,
+                );
+                access
+                    .split_object_access(analyzer, &address)
+                    .map_err(|e| CodeGenError::DwarfError(e.to_string()))?;
+            }
+        }
+        Ok(Some(access))
+    }
+
+    pub(in crate::ebpf) fn bind_access_prefix(
+        &self,
+        access: &crate::sema::Access,
+    ) -> Result<Option<VariableReadPlan>> {
+        let context = self.get_compile_time_context()?;
+        let address = ghostscope_dwarf::ModuleAddress::new(
+            context.module_path.clone().into(),
+            context.pc_address,
+        );
+        let analyzer = self
+            .process_analyzer
+            .ok_or_else(|| CodeGenError::DwarfError("No DWARF analyzer available".into()))?;
+        access
+            .bind_prefix(analyzer, &address)
+            .map_err(|e| CodeGenError::DwarfError(e.to_string()))
+    }
+
+    pub(in crate::ebpf) fn bind_dynamic_access(
+        &self,
+        access: crate::sema::Access,
+    ) -> Result<Option<crate::sema::BoundAccess>> {
+        let Some(prefix) = self.bind_access_prefix(&access)? else {
+            return Ok(None);
+        };
+        let analyzer = self
+            .process_analyzer
+            .ok_or_else(|| CodeGenError::DwarfError("No DWARF analyzer available".into()))?;
+        access
+            .bind_tail(analyzer, prefix)
+            .map(Some)
+            .map_err(CodeGenError::DwarfError)
+    }
+
+    /// Type-only queries never emit reads or substitute an index for a runtime expression.
     pub(in crate::ebpf) fn query_dwarf_for_access_type(
         &mut self,
         expr: &crate::script::Expr,
     ) -> Result<Option<ghostscope_dwarf::TypeInfo>> {
-        use crate::script::Expr;
-        fn type_path(expr: Expr) -> Expr {
-            match expr {
-                Expr::ArrayAccess(base, _) => {
-                    Expr::ArrayAccess(Box::new(type_path(*base)), Box::new(Expr::Int(0)))
-                }
-                Expr::MemberAccess(base, field) => {
-                    Expr::MemberAccess(Box::new(type_path(*base)), field)
-                }
-                Expr::TupleAccess(base, index) => {
-                    Expr::TupleAccess(Box::new(type_path(*base)), index)
-                }
-                Expr::PointerDeref(base) => Expr::PointerDeref(Box::new(type_path(*base))),
-                other => other,
-            }
-        }
+        Ok(self.query_access_layout(expr)?.map(|(summary, _)| summary))
+    }
+
+    pub(in crate::ebpf) fn query_access_layout(
+        &mut self,
+        expr: &crate::script::Expr,
+    ) -> Result<Option<(ghostscope_dwarf::TypeInfo, Option<ghostscope_dwarf::TypeId>)>> {
         let expanded = self.expand_dwarf_aliases(expr)?;
+        let Some(access) = self.plan_access(&expanded)? else {
+            return Ok(None);
+        };
+        if self.variable_exists(&access.root) {
+            return Ok(None);
+        }
+        if access.is_dynamic() {
+            return Ok(self.bind_dynamic_access(access)?.map(|bound| {
+                (
+                    bound.result.summary,
+                    bound.result.identity.layout_dwarf_id(),
+                )
+            }));
+        }
         Ok(self
-            .query_dwarf_for_complex_expr_plan(&type_path(expanded))?
-            .and_then(|plan| plan.dwarf_type))
+            .bind_access_prefix(&access)?
+            .and_then(|plan| plan.dwarf_type.map(|ty| (ty, plan.type_id))))
     }
 
     /// Query DWARF for complex expression (supports member access, array access, etc.)
@@ -1502,55 +1533,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         expr: &crate::script::Expr,
     ) -> Result<Option<VariableReadPlan>> {
         self.query_dwarf_for_complex_expr_plan(expr)
-    }
-
-    /// Query DWARF for a PC-sensitive local variable read plan.
-    fn query_dwarf_for_variable_plan(
-        &mut self,
-        var_name: &str,
-    ) -> Result<Option<VariableReadPlan>> {
-        let context = self.get_compile_time_context()?;
-        let pc_address = context.pc_address;
-        let module_path = context.module_path.clone();
-
-        debug!(
-            "Querying DWARF variable plan for '{}' at PC 0x{:x} in module '{}'",
-            var_name, pc_address, module_path
-        );
-
-        let analyzer = self
-            .process_analyzer
-            .ok_or_else(|| CodeGenError::DwarfError("No DWARF analyzer available".to_string()))?;
-        let prefer_module = std::path::PathBuf::from(module_path);
-        let module_address =
-            ghostscope_dwarf::ModuleAddress::new(prefer_module.clone(), pc_address);
-
-        let pc_context = analyzer
-            .resolve_pc(&module_address)
-            .map_err(|err| CodeGenError::DwarfError(err.to_string()))?;
-        if let Some(plan) = analyzer
-            .plan_variable_by_name(&pc_context, var_name)
-            .map_err(|err| CodeGenError::DwarfError(err.to_string()))?
-        {
-            debug!("Found DWARF variable '{}' via PC variable plan", var_name);
-            return Ok(Some(plan));
-        }
-
-        // Only a successful local lookup with no binding permits global fallback.
-        if let Some((_global_module, plan)) = analyzer
-            .plan_global_access_read_plan_at_address(
-                &module_address,
-                var_name,
-                &VariableAccessPath::default(),
-            )
-            .map_err(|err| CodeGenError::DwarfError(err.to_string()))?
-        {
-            debug!("Found DWARF global '{}' via variable read plan", var_name);
-            return Ok(Some(plan));
-        }
-
-        debug!("Variable '{var_name}' not found in read plans");
-        Ok(None)
     }
 
     /// Query DWARF for variable information
@@ -1569,7 +1551,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             var_name, pc_address, context.module_path
         );
 
-        self.query_dwarf_for_variable_plan(var_name)
+        self.bind_access_prefix(&crate::sema::Access::variable(var_name))
     }
 
     pub(super) fn plan_dwarf_pointer_element_index(
@@ -1582,169 +1564,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .plan_pointer_element_index(plan, index)
             .map_err(|err| CodeGenError::DwarfError(err.to_string()))
     }
-
-    fn query_dwarf_for_pc_access_plan(
-        &mut self,
-        base_name: &str,
-        access_path: &VariableAccessPath,
-    ) -> Result<Option<VariableReadPlan>> {
-        if access_path.segments.is_empty() {
-            return self.query_dwarf_for_variable_plan(base_name);
-        }
-
-        let path_text = Self::access_path_to_string(base_name, access_path);
-        let context = self.get_compile_time_context()?;
-        let pc_address = context.pc_address;
-        let module_path = context.module_path.clone();
-        let prefer_module = std::path::PathBuf::from(module_path.clone());
-        let analyzer = self
-            .process_analyzer
-            .ok_or_else(|| CodeGenError::DwarfError("No DWARF analyzer available".to_string()))?;
-        let module_address =
-            ghostscope_dwarf::ModuleAddress::new(prefer_module.clone(), pc_address);
-
-        let pc_context = analyzer
-            .resolve_pc(&module_address)
-            .map_err(|err| CodeGenError::DwarfError(err.to_string()))?;
-        if let Some(plan) = analyzer
-            .plan_variable_access_by_name(&pc_context, base_name, access_path)
-            .map_err(|err| CodeGenError::DwarfError(err.to_string()))?
-        {
-            debug!("Found DWARF access '{path_text}' via PC variable access plan");
-            return Ok(Some(plan));
-        }
-
-        if let Some((_module_path, plan)) = analyzer
-            .plan_global_access_read_plan_at_address(&module_address, base_name, access_path)
-            .map_err(|err| CodeGenError::DwarfError(err.to_string()))?
-        {
-            debug!("Found DWARF global access '{path_text}' via variable read plan");
-            return Ok(Some(plan));
-        }
-
-        Ok(None)
-    }
-
-    fn access_path_to_string(base_name: &str, access_path: &VariableAccessPath) -> String {
-        let mut out = base_name.to_string();
-        for segment in &access_path.segments {
-            match segment {
-                VariableAccessSegment::Field(field) => {
-                    out.push('.');
-                    out.push_str(field);
-                }
-                VariableAccessSegment::TupleIndex(index) => {
-                    out.push('.');
-                    out.push_str(&index.to_string());
-                }
-                VariableAccessSegment::ArrayIndex(index) => {
-                    out.push('[');
-                    out.push_str(&index.to_string());
-                    out.push(']');
-                }
-                VariableAccessSegment::Dereference => {
-                    out.push_str(".*");
-                }
-            }
-        }
-        out
-    }
-
-    pub(super) fn access_path_from_expr(
-        expr: &crate::script::Expr,
-    ) -> Result<Option<(String, VariableAccessPath)>> {
-        fn append_segments(
-            expr: &crate::script::Expr,
-            segments: &mut Vec<VariableAccessSegment>,
-        ) -> Result<Option<String>> {
-            match expr {
-                crate::script::Expr::Variable(name) => Ok(Some(name.clone())),
-                crate::script::Expr::ChainAccess(chain) => {
-                    let Some(base) = chain.first() else {
-                        return Ok(None);
-                    };
-                    segments.extend(chain[1..].iter().cloned().map(VariableAccessSegment::Field));
-                    Ok(Some(base.clone()))
-                }
-                crate::script::Expr::MemberAccess(obj, field) => {
-                    let Some(base) = append_segments(obj, segments)? else {
-                        return Ok(None);
-                    };
-                    segments.push(VariableAccessSegment::Field(field.clone()));
-                    Ok(Some(base))
-                }
-                crate::script::Expr::TupleAccess(obj, index) => {
-                    let Some(base) = append_segments(obj, segments)? else {
-                        return Ok(None);
-                    };
-                    segments.push(VariableAccessSegment::TupleIndex(*index));
-                    Ok(Some(base))
-                }
-                crate::script::Expr::ArrayAccess(array, index) => {
-                    let crate::script::Expr::Int(index) = index.as_ref() else {
-                        // Runtime indices are handled by dynamic lvalue lowering.
-                        return Ok(None);
-                    };
-
-                    if let Some((array_base, base_index)) =
-                        EbpfContext::<'static, 'static>::pointer_arithmetic_parts(array)
-                    {
-                        let Some(base) = append_segments(array_base, segments)? else {
-                            return Ok(None);
-                        };
-                        let index = base_index.checked_add(*index).ok_or_else(|| {
-                            CodeGenError::TypeError(
-                                "array index offset overflow after pointer arithmetic".to_string(),
-                            )
-                        })?;
-                        segments.push(VariableAccessSegment::ArrayIndex(index));
-                        return Ok(Some(base));
-                    }
-
-                    let Some(base) = append_segments(array, segments)? else {
-                        return Ok(None);
-                    };
-                    segments.push(VariableAccessSegment::ArrayIndex(*index));
-                    Ok(Some(base))
-                }
-                crate::script::Expr::PointerDeref(inner) => {
-                    if let Some((pointer_base, index)) =
-                        EbpfContext::<'static, 'static>::pointer_arithmetic_parts(inner)
-                    {
-                        let Some(base) = append_segments(pointer_base, segments)? else {
-                            return Ok(None);
-                        };
-                        segments.push(VariableAccessSegment::ArrayIndex(index));
-                        return Ok(Some(base));
-                    }
-
-                    let Some(base) = append_segments(inner, segments)? else {
-                        return Ok(None);
-                    };
-                    segments.push(VariableAccessSegment::Dereference);
-                    Ok(Some(base))
-                }
-                _ => Ok(None),
-            }
-        }
-
-        let mut segments = Vec::new();
-        let Some(base) = append_segments(expr, &mut segments)? else {
-            return Ok(None);
-        };
-        Ok(Some((base, VariableAccessPath::new(segments))))
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script::BinaryOp;
     use crate::script::Expr;
-    use ghostscope_dwarf::AddressExpr;
     use ghostscope_dwarf::PlanExprOp;
     use ghostscope_dwarf::Provenance;
     use ghostscope_dwarf::VariableLocation;
+    use ghostscope_dwarf::{AddressExpr, VariableAccessPath};
     use inkwell::context::Context as LlvmContext;
 
     fn read_plan(
@@ -1774,160 +1603,6 @@ mod tests {
     }
 
     #[test]
-    fn access_path_from_expr_flattens_member_array_member_paths() {
-        let expr = Expr::MemberAccess(
-            Box::new(Expr::ArrayAccess(
-                Box::new(Expr::MemberAccess(
-                    Box::new(Expr::Variable("request".to_string())),
-                    "headers".to_string(),
-                )),
-                Box::new(Expr::Int(2)),
-            )),
-            "len".to_string(),
-        );
-
-        let (base, path) = EbpfContext::<'static, 'static>::access_path_from_expr(&expr)
-            .expect("access path should parse")
-            .expect("expression should be flattenable");
-
-        assert_eq!(base, "request");
-        assert_eq!(
-            path.segments,
-            vec![
-                VariableAccessSegment::Field("headers".to_string()),
-                VariableAccessSegment::ArrayIndex(2),
-                VariableAccessSegment::Field("len".to_string()),
-            ]
-        );
-        assert_eq!(
-            EbpfContext::<'static, 'static>::access_path_to_string(&base, &path),
-            "request.headers[2].len"
-        );
-    }
-
-    #[test]
-    fn access_path_from_expr_preserves_tuple_indices() {
-        let expr = Expr::TupleAccess(
-            Box::new(Expr::TupleAccess(
-                Box::new(Expr::Variable("nested".to_string())),
-                1,
-            )),
-            0,
-        );
-
-        let (base, path) = EbpfContext::<'static, 'static>::access_path_from_expr(&expr)
-            .expect("access path should parse")
-            .expect("expression should be flattenable");
-
-        assert_eq!(base, "nested");
-        assert_eq!(
-            path.segments,
-            vec![
-                VariableAccessSegment::TupleIndex(1),
-                VariableAccessSegment::TupleIndex(0),
-            ]
-        );
-        assert_eq!(
-            EbpfContext::<'static, 'static>::access_path_to_string(&base, &path),
-            "nested.1.0"
-        );
-    }
-
-    #[test]
-    fn access_path_from_expr_defers_dynamic_array_index() {
-        let expr = Expr::ArrayAccess(
-            Box::new(Expr::Variable("items".to_string())),
-            Box::new(Expr::Variable("idx".to_string())),
-        );
-
-        assert!(
-            EbpfContext::<'static, 'static>::access_path_from_expr(&expr)
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn access_path_from_expr_folds_pointer_arithmetic_array_base() {
-        let expr = Expr::ArrayAccess(
-            Box::new(Expr::BinaryOp {
-                left: Box::new(Expr::BinaryOp {
-                    left: Box::new(Expr::Variable("numbers".to_string())),
-                    op: BinaryOp::Add,
-                    right: Box::new(Expr::Int(3)),
-                }),
-                op: BinaryOp::Subtract,
-                right: Box::new(Expr::Int(1)),
-            }),
-            Box::new(Expr::Int(2)),
-        );
-
-        let (base, path) = EbpfContext::<'static, 'static>::access_path_from_expr(&expr)
-            .expect("access path should parse")
-            .expect("expression should be flattenable");
-
-        assert_eq!(base, "numbers");
-        assert_eq!(path.segments, vec![VariableAccessSegment::ArrayIndex(4)]);
-        assert_eq!(
-            EbpfContext::<'static, 'static>::access_path_to_string(&base, &path),
-            "numbers[4]"
-        );
-    }
-
-    #[test]
-    fn access_path_from_expr_folds_pointer_arithmetic_deref() {
-        let expr = Expr::PointerDeref(Box::new(Expr::BinaryOp {
-            left: Box::new(Expr::BinaryOp {
-                left: Box::new(Expr::Variable("numbers".to_string())),
-                op: BinaryOp::Add,
-                right: Box::new(Expr::Int(3)),
-            }),
-            op: BinaryOp::Subtract,
-            right: Box::new(Expr::Int(1)),
-        }));
-
-        let (base, path) = EbpfContext::<'static, 'static>::access_path_from_expr(&expr)
-            .expect("access path should parse")
-            .expect("expression should be flattenable");
-
-        assert_eq!(base, "numbers");
-        assert_eq!(path.segments, vec![VariableAccessSegment::ArrayIndex(2)]);
-        assert_eq!(
-            EbpfContext::<'static, 'static>::access_path_to_string(&base, &path),
-            "numbers[2]"
-        );
-    }
-
-    #[test]
-    fn access_path_from_expr_flattens_pointer_deref_segments() {
-        let expr = Expr::MemberAccess(
-            Box::new(Expr::PointerDeref(Box::new(Expr::MemberAccess(
-                Box::new(Expr::Variable("request".to_string())),
-                "current".to_string(),
-            )))),
-            "state".to_string(),
-        );
-
-        let (base, path) = EbpfContext::<'static, 'static>::access_path_from_expr(&expr)
-            .expect("access path should parse")
-            .expect("expression should be flattenable");
-
-        assert_eq!(base, "request");
-        assert_eq!(
-            path.segments,
-            vec![
-                VariableAccessSegment::Field("current".to_string()),
-                VariableAccessSegment::Dereference,
-                VariableAccessSegment::Field("state".to_string()),
-            ]
-        );
-        assert_eq!(
-            EbpfContext::<'static, 'static>::access_path_to_string(&base, &path),
-            "request.current.*.state"
-        );
-    }
-
-    #[test]
     fn dwarf_queries_skip_concrete_script_variables() {
         let llctx = LlvmContext::create();
         let opts = crate::CompileOptions::default();
@@ -1946,7 +1621,7 @@ mod tests {
             .expect("direct script variable query")
             .is_none());
 
-        let member = Expr::MemberAccess(Box::new(variable), "field".to_string());
+        let member = Expr::MemberAccess(Box::new(variable), "field".into());
         assert!(ctx
             .query_dwarf_for_complex_expr_plan(&member)
             .expect("script-rooted member query")

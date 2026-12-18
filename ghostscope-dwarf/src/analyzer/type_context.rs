@@ -62,7 +62,7 @@ impl DwarfAnalyzer {
             .map(|metadata| metadata.map(TypeOrigin::from))
     }
 
-    fn qualified_type_name(&self, type_id: TypeId) -> Result<Option<String>> {
+    pub(super) fn qualified_type_name(&self, type_id: TypeId) -> Result<Option<String>> {
         let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
             anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
         })?;
@@ -279,14 +279,47 @@ impl DwarfAnalyzer {
                     self.project_type_identity(&current.identity, segment)?,
                 )
             }
-            VariableAccessSegment::Field(field) => {
-                let member = member_layout(&current.summary, field)?;
+            VariableAccessSegment::Field(field)
+            | VariableAccessSegment::ExplicitMember { field, .. } => {
+                let qualifier = match segment {
+                    VariableAccessSegment::ExplicitMember {
+                        base: crate::MemberBase::Pointer,
+                        ..
+                    } => anyhow::bail!("'->' requires a pointer to a record"),
+                    VariableAccessSegment::ExplicitMember { qualifier, .. } => qualifier.as_slice(),
+                    _ => &[],
+                };
+                let cpp = current
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| o.language == crate::SourceLanguage::Cpp);
+                let (member, identity) = if cpp {
+                    let id = current
+                        .identity
+                        .layout_dwarf_id()
+                        .ok_or_else(|| anyhow::anyhow!("missing C++ object type identity"))?;
+                    let module = self
+                        .module_path_for_id(id.module)
+                        .and_then(|p| self.modules.get(p))
+                        .ok_or_else(|| anyhow::anyhow!("missing C++ object module"))?;
+                    let (member, ty) = module.cpp_member_layout(id, qualifier, field)?;
+                    (member, TypeIdentity::Dwarf(ty))
+                } else {
+                    anyhow::ensure!(
+                        qualifier.is_empty(),
+                        "base qualification requires a C++ record"
+                    );
+                    (
+                        member_layout(&current.summary, field)?,
+                        self.project_type_identity(&current.identity, segment)?,
+                    )
+                };
                 (
                     TypeProjectionLayout::Member {
                         offset: member.offset,
                     },
                     member.member_type,
-                    self.project_type_identity(&current.identity, segment)?,
+                    identity,
                 )
             }
             VariableAccessSegment::TupleIndex(index) => {
@@ -335,6 +368,34 @@ impl DwarfAnalyzer {
             layout,
             resolved_type,
         })
+    }
+
+    /// Indexing is enabled only for layouts with validated element identity
+    /// and a checked pointer range. Capture limits never affect the bound.
+    pub fn checked_sequence_layout(
+        &self,
+        current: &ResolvedType,
+        path: Option<&Path>,
+    ) -> Result<(crate::PointerRangeLayout, ResolvedType)> {
+        let resolution = self.resolve_value_read_plan_with_options(
+            current,
+            path,
+            ValueReadPlanOptions {
+                max_nesting_depth: 0,
+            },
+        )?;
+        if let Some(ValueReadPlan {
+            capture: ValueCapturePlan::PointerRange(range),
+            sequence_element: Some(element),
+            ..
+        }) = resolution.plan
+        {
+            return Ok((range, element));
+        }
+        anyhow::bail!(
+            "unsupported subscript on '{}' without a validated contiguous sequence layout",
+            current.summary.type_name()
+        )
     }
 
     /// Build a semantic capture plan when a source-language adapter recognizes
@@ -818,7 +879,9 @@ impl DwarfAnalyzer {
                     fields: nested_fields,
                 })
             }
-            ValueCapturePlan::IndirectSequence { .. }
+            ValueCapturePlan::Traversal(_)
+            | ValueCapturePlan::PointerRange(_)
+            | ValueCapturePlan::IndirectSequence { .. }
             | ValueCapturePlan::IndirectRingSequence { .. } => plan
                 .sequence_element
                 .as_ref()
@@ -1165,6 +1228,69 @@ impl DwarfAnalyzer {
 }
 
 impl crate::language::ValueAdapterContext for DwarfAnalyzer {
+    fn container_node(&self, element: TypeId, stem: &str) -> Result<Option<ResolvedType>> {
+        let path = self
+            .module_path_for_id(element.module)
+            .ok_or_else(|| anyhow::anyhow!("missing container module"))?;
+        let Some(id) = self.modules[path].container_node(element, stem)? else {
+            return Ok(None);
+        };
+        let Some(summary) = self.type_summary(id)? else {
+            return Ok(None);
+        };
+        Ok(Some(ResolvedType::new(
+            summary,
+            TypeIdentity::Dwarf(id),
+            self.type_origin(id)?,
+        )))
+    }
+
+    fn first_template_value(&self, id: TypeId) -> Result<Option<u64>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing template module"))?;
+        self.modules[path].first_template_value(id)
+    }
+
+    fn template_type_pack(&self, id: TypeId, limit: usize) -> Result<Option<Vec<TypeId>>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing template module"))?;
+        self.modules[path].template_type_pack(id, limit)
+    }
+
+    fn tuple_heads(&self, id: TypeId) -> Result<Vec<TypeProjection>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing tuple module"))?;
+        self.modules[path]
+            .cpp_tuple_heads(id)?
+            .into_iter()
+            .map(|(offset, ty)| {
+                let summary = self
+                    .type_summary(ty)?
+                    .ok_or_else(|| anyhow::anyhow!("missing tuple field"))?;
+                Ok(TypeProjection {
+                    layout: TypeProjectionLayout::Member { offset },
+                    resolved_type: ResolvedType::new(
+                        summary,
+                        TypeIdentity::Dwarf(ty),
+                        self.type_origin(ty)?,
+                    ),
+                })
+            })
+            .collect()
+    }
+
+    fn canonical_type_id(&self, id: TypeId) -> Result<Option<TypeId>> {
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing type module"))?;
+        Ok(self.modules[path]
+            .cpp_normalized_type(id)?
+            .map(|loc| loc.type_id(id.module)))
+    }
+
     fn project_type(
         &self,
         current: &ResolvedType,

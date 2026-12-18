@@ -1,6 +1,7 @@
 //! Source-language dispatch for semantic DWARF projections.
 
 mod adapter;
+pub(crate) mod cpp;
 mod rust;
 
 use crate::{semantics::PlanError, SourceLanguage, TypeOrigin, VariableAccessSegment};
@@ -11,6 +12,7 @@ pub(crate) use adapter::{ProjectedPathSegment, ValueAdapterContext};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ValueLayout {
     Rust(rust::ValueLayout),
+    Cpp(cpp::value::Layout),
 }
 
 pub(crate) type ValueLayoutResolution = adapter::ValueLayoutResolution<ValueLayout>;
@@ -33,20 +35,23 @@ pub(crate) fn resolve_value_layout(
         SourceLanguage::Rust => {
             rust::resolve_value_layout(current, dwarf_qualified_name).map_layout(ValueLayout::Rust)
         }
-        SourceLanguage::C
-        | SourceLanguage::Cpp
-        | SourceLanguage::Other(_)
-        | SourceLanguage::Unknown => ValueLayoutResolution::NotApplicable,
+        SourceLanguage::Cpp => {
+            cpp::value::resolve(dwarf_qualified_name).map_layout(ValueLayout::Cpp)
+        }
+        SourceLanguage::C | SourceLanguage::Other(_) | SourceLanguage::Unknown => {
+            ValueLayoutResolution::NotApplicable
+        }
     }
 }
 
 pub(crate) fn requires_dwarf_qualified_name(current: &crate::ResolvedType) -> bool {
     match source_language(current) {
         SourceLanguage::Rust => rust::requires_dwarf_qualified_name(current),
-        SourceLanguage::C
-        | SourceLanguage::Cpp
-        | SourceLanguage::Other(_)
-        | SourceLanguage::Unknown => false,
+        SourceLanguage::Cpp => matches!(
+            crate::strip_type_aliases(&current.summary),
+            crate::TypeInfo::StructType { name, .. } if cpp::value::is_candidate(name)
+        ),
+        SourceLanguage::C | SourceLanguage::Other(_) | SourceLanguage::Unknown => false,
     }
 }
 
@@ -57,6 +62,12 @@ pub(crate) fn build_value_read_plan(
     layout: ValueLayout,
 ) -> crate::Result<Option<crate::ValueReadPlan>> {
     match layout {
+        ValueLayout::Cpp(layout) => Ok(cpp::value::build(
+            context,
+            current,
+            type_module_path,
+            layout,
+        )),
         ValueLayout::Rust(layout) => {
             rust::build_value_read_plan(context, current, layout, type_module_path)
         }
@@ -86,7 +97,11 @@ pub(crate) fn build_nested_value_read_plan(
     type_module_path: Option<&Path>,
     resolve_nested: &mut dyn FnMut(&crate::ResolvedType, &str) -> Option<crate::ValueReadPlan>,
 ) -> NestedValuePlanResolution {
-    let crate::ValueCapturePlan::InlineView { output_type, .. } = capture else {
+    let crate::ValueCapturePlan::InlineView {
+        output_type,
+        fields,
+    } = capture
+    else {
         return NestedValuePlanResolution::NotApplicable;
     };
     if !matches!(
@@ -100,10 +115,8 @@ pub(crate) fn build_nested_value_read_plan(
         SourceLanguage::Rust => {
             rust::build_variant_nested_plan(context, current, type_module_path, resolve_nested)
         }
-        SourceLanguage::C
-        | SourceLanguage::Cpp
-        | SourceLanguage::Other(_)
-        | SourceLanguage::Unknown => None,
+        SourceLanguage::Cpp => cpp::object::nested_variant(output_type, fields, resolve_nested),
+        SourceLanguage::C | SourceLanguage::Other(_) | SourceLanguage::Unknown => None,
     };
     NestedValuePlanResolution::Handled(plan)
 }

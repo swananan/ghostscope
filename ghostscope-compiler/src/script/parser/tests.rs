@@ -29,7 +29,7 @@ trace foo {
     assert!(matches!(
         &body[0],
         Statement::Print(PrintStatement::ComplexVariable(Expr::MemberAccess(obj, field)))
-            if field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
+            if field.field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
     ));
     assert!(matches!(
         &body[1],
@@ -48,7 +48,7 @@ trace foo {
             if matches!(
                 inner.as_ref(),
                 Expr::MemberAccess(obj, field)
-                    if field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
+                    if field.field == "id" && matches!(obj.as_ref(), Expr::Cast { .. })
             )
     ));
 }
@@ -73,7 +73,7 @@ trace foo {
     assert!(matches!(
         &body[1],
         Statement::Print(PrintStatement::ComplexVariable(Expr::MemberAccess(base, field)))
-            if field == "value"
+            if field.field == "value"
                 && matches!(
                     base.as_ref(),
                     Expr::TupleAccess(tuple, 1)
@@ -669,7 +669,10 @@ fn parse_qualified_trace_targets_rejects_malformed_paths_and_variable_names() {
         "trace ns:: probe {}",
         "trace \"\" {}",
         "trace main { let ns::value = 1; }",
-        "trace main { print ns::value; }",
+        "trace main { print ns:::value; }",
+        "trace main { print ::; }",
+        "trace main { print ns::; }",
+        "trace main { print ::ns::123; }",
     ] {
         assert!(parse(script).is_err(), "unexpectedly accepted {script}");
     }
@@ -1377,7 +1380,7 @@ foobarbaz {
 
 #[test]
 fn parse_error_ignores_commas_in_line_comments() {
-    let s = "trace foo {\n    // explain the output, including ignored words\n    print somevalue -> other;\n}";
+    let s = "trace foo {\n    // explain the output, including ignored words\n    print somevalue -@ other;\n}";
     let r = parse(s);
     match r {
         Err(err @ ParseError::Pest(_)) => {
@@ -1387,7 +1390,7 @@ fn parse_error_ignores_commas_in_line_comments() {
                 "unexpected error location: {msg}"
             );
         }
-        other => panic!("expected Pest error at '->', got {other:?}"),
+        other => panic!("expected Pest error at '@', got {other:?}"),
     }
 }
 
@@ -1401,5 +1404,128 @@ fn parse_unknown_keyword_after_trace_path_with_double_slash() {
             assert!(msg.contains("Did you mean 'print'"), "{msg}");
         }
         other => panic!("expected friendly SyntaxError after trace path, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_cpp_value_roots_keeps_global_scope_and_postfix_order() {
+    let program=parse("trace main { print &::ns :: Foo::items[i].x; print *::ptr; if ns::State::Ready == state {} }").unwrap();
+    let Statement::TracePoint { body, .. } = &program.statements[0] else {
+        panic!()
+    };
+    let Statement::Print(PrintStatement::ComplexVariable(Expr::AddressOf(addr))) = &body[0] else {
+        panic!()
+    };
+    let Expr::MemberAccess(array, _) = addr.as_ref() else {
+        panic!()
+    };
+    assert!(
+        matches!(array.as_ref(), Expr::ArrayAccess(base,_) if matches!(base.as_ref(), Expr::Variable(name) if name=="::ns::Foo::items"))
+    );
+    assert!(
+        matches!(&body[1], Statement::Print(PrintStatement::ComplexVariable(Expr::PointerDeref(base))) if matches!(base.as_ref(),Expr::Variable(name) if name=="::ptr"))
+    );
+}
+
+#[test]
+fn parse_qualified_members_with_unary_and_index_operators() {
+    use crate::script::MemberOp;
+    let script =
+        "trace foo { print &p->ns::Base::entries[i + 1].id; print (*p).Base::id; print *p->next; }";
+    let program = parse(script).unwrap();
+    let Statement::TracePoint { body, .. } = &program.statements[0] else {
+        panic!()
+    };
+    let Statement::Print(PrintStatement::ComplexVariable(Expr::AddressOf(addr))) = &body[0] else {
+        panic!()
+    };
+    let Expr::MemberAccess(array, id) = addr.as_ref() else {
+        panic!()
+    };
+    assert_eq!(id.op, MemberOp::Dot);
+    assert_eq!(id.field, "id");
+    let Expr::ArrayAccess(entries, index) = array.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(
+        index.as_ref(),
+        Expr::BinaryOp {
+            op: BinaryOp::Add,
+            ..
+        }
+    ));
+    let Expr::MemberAccess(base, member) = entries.as_ref() else {
+        panic!()
+    };
+    assert!(matches!(base.as_ref(), Expr::Variable(name) if name=="p"));
+    assert_eq!(member.op, MemberOp::Arrow);
+    assert_eq!(member.qualifier, ["ns", "Base"]);
+    assert_eq!(member.field, "entries");
+    assert_eq!(&script[member.span.clone().unwrap()], "->ns::Base::entries");
+    assert!(
+        matches!(&body[1],Statement::Print(PrintStatement::ComplexVariable(Expr::MemberAccess(base, member)))
+        if member.op == MemberOp::Dot && member.qualifier == ["Base"] && matches!(base.as_ref(),Expr::PointerDeref(_)))
+    );
+    assert!(
+        matches!(&body[2],Statement::Print(PrintStatement::ComplexVariable(Expr::PointerDeref(base)))
+        if matches!(base.as_ref(), Expr::MemberAccess(_, member) if member.op == MemberOp::Arrow))
+    );
+}
+
+#[test]
+fn reject_malformed_member_suffixes() {
+    for expr in [
+        "p->",
+        "p->0",
+        "p.0::field",
+        "p->Base::",
+        "p->::field",
+        "p - > x",
+    ] {
+        assert!(
+            parse(&format!("trace foo {{ print {expr}; }}")).is_err(),
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn parse_cpp_signature_targets_and_module_separator() {
+    parse("trace main { print demo::Box<demo::Box<int>>::count; if x < y {print y >> 1;} }")
+        .unwrap();
+    assert!(parse("trace main { print demo::Box<int,>::count; }").is_err());
+    let name = "ns::Box<V<int>>::read(const ns::Item &, long long*) const &";
+    for target in [name.to_string(), format!("libfoo.so:{name}")] {
+        parse(&format!("trace {target} {{print 1;}}")).unwrap();
+        match super::parse_trace_target(&target).unwrap() {
+            TracePattern::FunctionName(s) => assert_eq!(s, name),
+            TracePattern::FunctionInModule { module, name: s } => {
+                assert_eq!(module, "libfoo.so");
+                assert_eq!(s, name)
+            }
+            _ => panic!(),
+        }
+    }
+    for invalid in ["f(,)", "f(a,)", "f(V<int)", "f(int) bad", "f(int) && &"] {
+        assert!(super::parse_trace_target(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn cpp_observers_allow_chains_but_no_arguments() {
+    for expr in [
+        "p.get()->id",
+        "(*p).name.size()",
+        "a.data()[1]",
+        "v[0].value().2",
+    ] {
+        let script = format!("trace foo {{ print {expr}; }}");
+        parse(&script).unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+    }
+    for expr in ["v.resize(3)", "a.size(1,2)", "v.data()."] {
+        assert!(
+            parse(&format!("trace foo {{ print {expr}; }}")).is_err(),
+            "{expr}"
+        );
     }
 }

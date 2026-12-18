@@ -17,74 +17,9 @@ pub(super) fn parse_expr(pair: Pair<Rule>) -> Result<Expr> {
         _ => Err(ParseError::UnexpectedToken(pair.as_rule())),
     }
 }
+use crate::sema::integer_literal_value;
 /// Determine if an expression should be treated as a DWARF alias binding.
 /// This is a purely syntactic check (parser phase) and does not consult DWARF.
-fn integer_literal_value(e: &Expr) -> Option<i64> {
-    use crate::script::ast::BinaryOp as BO;
-    use crate::script::ast::Expr as E;
-
-    match e {
-        E::Int(value) => Some(*value),
-        E::BinaryOp {
-            left,
-            op: BO::Add,
-            right,
-        } => integer_literal_value(left)?.checked_add(integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::Subtract,
-            right,
-        } => integer_literal_value(left)?.checked_sub(integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::Multiply,
-            right,
-        } => integer_literal_value(left)?.checked_mul(integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::Divide,
-            right,
-        } => integer_literal_value(left)?.checked_div(integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::Modulo,
-            right,
-        } => integer_literal_value(left)?.checked_rem(integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::BitAnd,
-            right,
-        } => Some(integer_literal_value(left)? & integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::BitXor,
-            right,
-        } => Some(integer_literal_value(left)? ^ integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::BitOr,
-            right,
-        } => Some(integer_literal_value(left)? | integer_literal_value(right)?),
-        E::BinaryOp {
-            left,
-            op: BO::ShiftLeft,
-            right,
-        } => {
-            let shift = u32::try_from(integer_literal_value(right)?).ok()?;
-            integer_literal_value(left)?.checked_shl(shift)
-        }
-        E::BinaryOp {
-            left,
-            op: BO::ShiftRight,
-            right,
-        } => {
-            let shift = u32::try_from(integer_literal_value(right)?).ok()?;
-            integer_literal_value(left)?.checked_shr(shift)
-        }
-        E::UnaryBitNot(inner) => Some(!integer_literal_value(inner)?),
-        _ => None,
-    }
-}
 pub(super) fn is_alias_expr(e: &Expr) -> bool {
     use crate::script::ast::BinaryOp as BO;
     use crate::script::ast::Expr as E;
@@ -518,7 +453,6 @@ fn parse_factor(pair: Pair<Rule>) -> Result<Expr> {
                 Rule::hex_call => parse_builtin_call(inner),
                 Rule::postfix_access => parse_postfix_access(inner),
                 Rule::cast_call => parse_cast_call(inner),
-                Rule::chain_access => parse_chain_access(inner),
                 Rule::pointer_deref => parse_pointer_deref(inner),
                 Rule::address_of => parse_address_of(inner),
                 Rule::int => match inner.as_str().parse::<i64>() {
@@ -569,12 +503,7 @@ fn parse_factor(pair: Pair<Rule>) -> Result<Expr> {
                     let val = inner.as_str() == "true";
                     Ok(Expr::Bool(val))
                 }
-                Rule::identifier => {
-                    let name = inner.as_str().to_string();
-                    Ok(Expr::Variable(name))
-                }
-                Rule::array_access => parse_array_access(inner),
-                Rule::member_access => parse_member_access(inner),
+                Rule::value_name => parse_value_name(inner),
                 Rule::special_var => {
                     let var_name = inner.as_str().to_string();
                     Ok(Expr::SpecialVar(var_name))
@@ -872,7 +801,7 @@ fn parse_postfix_access(pair: Pair<Rule>) -> Result<Expr> {
             match base_inner.as_rule() {
                 Rule::cast_call => parse_cast_call(base_inner)?,
                 Rule::special_var => Expr::SpecialVar(base_inner.as_str().to_string()),
-                Rule::identifier => Expr::Variable(base_inner.as_str().to_string()),
+                Rule::value_name => parse_value_name(base_inner)?,
                 Rule::expr => parse_expr(base_inner)?,
                 _ => return Err(ParseError::UnexpectedToken(base_inner.as_rule())),
             }
@@ -887,13 +816,33 @@ fn parse_postfix_access(pair: Pair<Rule>) -> Result<Expr> {
             .ok_or(ParseError::InvalidExpression)?;
         match suffix_inner.as_rule() {
             Rule::member_suffix => {
-                let member = suffix_inner
-                    .into_inner()
-                    .next()
-                    .ok_or(ParseError::InvalidExpression)?;
+                let span = suffix_inner.as_span();
+                let mut parts = suffix_inner.into_inner();
+                let member = parts.next().ok_or(ParseError::InvalidExpression)?;
                 match member.as_rule() {
-                    Rule::identifier => {
-                        expr = Expr::MemberAccess(Box::new(expr), member.as_str().to_string());
+                    Rule::member_op => {
+                        use crate::script::{MemberOp, MemberSelector};
+                        let op = if member.as_str() == "->" {
+                            MemberOp::Arrow
+                        } else {
+                            MemberOp::Dot
+                        };
+                        let call = parts.clone().any(|part| part.as_rule() == Rule::empty_call);
+                        let mut qualifier: Vec<_> = parts
+                            .filter(|part| part.as_rule() == Rule::identifier)
+                            .map(|part| part.as_str().to_owned())
+                            .collect();
+                        let field = qualifier.pop().ok_or(ParseError::InvalidExpression)?;
+                        expr = Expr::MemberAccess(
+                            Box::new(expr),
+                            MemberSelector {
+                                op,
+                                call,
+                                qualifier,
+                                field,
+                                span: Some(span.start()..span.end()),
+                            },
+                        );
                     }
                     Rule::tuple_index => {
                         let index = member.as_str().parse::<u32>().map_err(|_| {
@@ -924,124 +873,6 @@ fn parse_postfix_access(pair: Pair<Rule>) -> Result<Expr> {
 
     Ok(expr)
 }
-// Parse complex variable expressions (person.name, arr[0], etc.)
-fn parse_complex_variable(pair: Pair<Rule>) -> Result<Expr> {
-    debug!(
-        "parse_complex_variable: {:?} = \"{}\"",
-        pair.as_rule(),
-        pair.as_str().trim()
-    );
-
-    let inner = pair
-        .into_inner()
-        .next()
-        .ok_or(ParseError::InvalidExpression)?;
-    match inner.as_rule() {
-        Rule::chain_access => parse_chain_access(inner),
-        Rule::array_access => parse_array_access(inner),
-        Rule::member_access => parse_member_access(inner),
-        Rule::pointer_deref => parse_pointer_deref(inner),
-        Rule::address_of => parse_address_of(inner),
-        _ => Err(ParseError::UnexpectedToken(inner.as_rule())),
-    }
-}
-// Parse chain access: person.name.first
-fn parse_chain_access(pair: Pair<Rule>) -> Result<Expr> {
-    let mut chain: Vec<String> = Vec::new();
-    let mut opt_index: Option<Expr> = None;
-    for inner_pair in pair.into_inner() {
-        match inner_pair.as_rule() {
-            Rule::identifier => {
-                chain.push(inner_pair.as_str().to_string());
-            }
-            Rule::expr => {
-                // Array tail index can be a literal or a runtime expression.
-                let parsed = parse_expr(inner_pair)?;
-                opt_index = Some(
-                    integer_literal_value(&parsed)
-                        .map(Expr::Int)
-                        .unwrap_or(parsed),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    if chain.is_empty() {
-        return Err(ParseError::InvalidExpression);
-    }
-
-    // Build base expression from the chain identifiers
-    let mut expr = Expr::Variable(chain[0].clone());
-    for seg in &chain[1..] {
-        expr = Expr::MemberAccess(Box::new(expr), seg.clone());
-    }
-
-    // If there's a trailing index, convert to ArrayAccess on the built base
-    if let Some(idx) = opt_index {
-        expr = Expr::ArrayAccess(Box::new(expr), Box::new(idx));
-    }
-
-    Ok(expr)
-}
-// Parse array access: arr[index]
-fn parse_array_access(pair: Pair<Rule>) -> Result<Expr> {
-    let mut inner_pairs = pair.into_inner();
-    let array_name = inner_pairs.next().ok_or(ParseError::InvalidExpression)?;
-    let index_expr = inner_pairs.next().ok_or(ParseError::InvalidExpression)?;
-
-    let _array_expr = Box::new(Expr::Variable(array_name.as_str().to_string()));
-    let parsed_index = parse_expr(index_expr)?;
-    let parsed_index = integer_literal_value(&parsed_index)
-        .map(Expr::Int)
-        .unwrap_or(parsed_index);
-
-    // Build base array access expression
-    let mut expr = Expr::ArrayAccess(
-        Box::new(Expr::Variable(array_name.as_str().to_string())),
-        Box::new(parsed_index),
-    );
-
-    // Consume trailing .field segments if present
-    for next in inner_pairs {
-        // Any remaining tokens are member identifiers
-        let m = next.as_str().to_string();
-        expr = Expr::MemberAccess(Box::new(expr), m);
-    }
-
-    Ok(expr)
-}
-// Parse member access: person.name
-fn parse_member_access(pair: Pair<Rule>) -> Result<Expr> {
-    let mut parts = pair.into_inner();
-    let base = parts
-        .next()
-        .ok_or(ParseError::InvalidExpression)?
-        .as_str()
-        .to_string();
-
-    // Collect all subsequent identifiers after the base
-    let mut tail: Vec<String> = Vec::new();
-    for p in parts {
-        tail.push(p.as_str().to_string());
-    }
-
-    // If there is only one member, keep MemberAccess for simplicity.
-    // For multi-level chains like a.b.c, normalize to ChainAccess([a, b, c])
-    match tail.len() {
-        0 => Err(ParseError::InvalidExpression),
-        1 => Ok(Expr::MemberAccess(
-            Box::new(Expr::Variable(base)),
-            tail.remove(0),
-        )),
-        _ => {
-            let mut chain = Vec::with_capacity(1 + tail.len());
-            chain.push(base);
-            chain.extend(tail);
-            Ok(Expr::ChainAccess(chain))
-        }
-    }
-}
 // Parse pointer dereference: *ptr
 fn parse_pointer_deref(pair: Pair<Rule>) -> Result<Expr> {
     let mut inner = pair.into_inner();
@@ -1050,9 +881,10 @@ fn parse_pointer_deref(pair: Pair<Rule>) -> Result<Expr> {
         Rule::expr => parse_expr(target)?,
         Rule::postfix_access => parse_postfix_access(target)?,
         Rule::cast_call => parse_cast_call(target)?,
-        Rule::complex_variable => parse_complex_variable(target)?,
+        Rule::pointer_deref => parse_pointer_deref(target)?,
+        Rule::address_of => parse_address_of(target)?,
         Rule::special_var => Expr::SpecialVar(target.as_str().to_string()),
-        Rule::identifier => Expr::Variable(target.as_str().to_string()),
+        Rule::value_name => parse_value_name(target)?,
         _ => return Err(ParseError::UnexpectedToken(target.as_rule())),
     };
     // Early normalization: *(&x) => x
@@ -1069,9 +901,10 @@ fn parse_address_of(pair: Pair<Rule>) -> Result<Expr> {
         Rule::expr => parse_expr(target)?,
         Rule::postfix_access => parse_postfix_access(target)?,
         Rule::cast_call => parse_cast_call(target)?,
-        Rule::complex_variable => parse_complex_variable(target)?,
+        Rule::pointer_deref => parse_pointer_deref(target)?,
+        Rule::address_of => parse_address_of(target)?,
         Rule::special_var => Expr::SpecialVar(target.as_str().to_string()),
-        Rule::identifier => Expr::Variable(target.as_str().to_string()),
+        Rule::value_name => parse_value_name(target)?,
         _ => return Err(ParseError::UnexpectedToken(target.as_rule())),
     };
     // Early normalization: &(*p) => p
@@ -1079,4 +912,24 @@ fn parse_address_of(pair: Pair<Rule>) -> Result<Expr> {
         Expr::PointerDeref(inner_expr) => Ok(*inner_expr),
         other => Ok(Expr::AddressOf(Box::new(other))),
     }
+}
+
+fn parse_value_name(pair: pest::iterators::Pair<'_, Rule>) -> Result<Expr> {
+    let global = pair.as_str().starts_with("::");
+    let path = pair
+        .into_inner()
+        .map(|part| part.as_str())
+        .collect::<Vec<_>>()
+        .join("::");
+    let path = if path.contains('<') {
+        ghostscope_dwarf::cpp_qualified_name(&path)
+            .ok_or_else(|| ParseError::SyntaxError(format!("Invalid C++ name '{path}'")))?
+    } else {
+        path
+    };
+    Ok(Expr::Variable(if global {
+        format!("::{path}")
+    } else {
+        path
+    }))
 }

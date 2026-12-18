@@ -28,6 +28,7 @@ fn runtime_text_symbol_storage_bytes(symbols: &[RuntimeTextSymbol]) -> usize {
 }
 
 mod cache;
+mod cpp;
 #[cfg(test)]
 mod module_loading_tests;
 mod module_resolution;
@@ -1022,6 +1023,27 @@ impl DwarfAnalyzer {
             }
         });
         results
+    }
+
+    pub fn cpp_signature_hint(&self, name: &str, module: Option<&std::path::Path>) -> String {
+        let Some(sig) = crate::CppSignature::parse(name) else {
+            return String::new();
+        };
+        let mut names = self
+            .modules
+            .iter()
+            .filter(|(path, _)| module.is_none_or(|m| m == path.as_path()))
+            .flat_map(|(_, obj)| obj.cpp_overloads(&sig))
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        names.sort();
+        names.dedup();
+        names.truncate(8);
+        if names.is_empty() {
+            " (no matching signature evidence)".into()
+        } else {
+            format!(". Available signatures: {}", names.join(", "))
+        }
     }
 
     /// Query function debug information across all modules.

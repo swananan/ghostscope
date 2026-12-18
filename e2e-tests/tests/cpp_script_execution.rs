@@ -375,3 +375,495 @@ trace add {
     assert!(!sv_vals.is_empty(), "Expected static member value.");
     Ok(())
 }
+
+#[tokio::test]
+async fn test_cpp_qualified_base_members() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    let script = format!(
+        r#"
+trace {}:{CPP_AMBIGUOUS_INHERITED_MEMBER_TRACE_LINE} {{
+    let i = 0;
+    let p = &d[i];
+    let right = &d->RightBase::conflict;
+    print "ALIASES:{{}}:{{}}:{{}}", p->LeftBase::conflict, *right, (d + 0)->RightBase::conflict;
+    print "BASE:{{}}:{{}}", d->LeftBase::conflict, d->ns1::RightBase::conflict;
+    if d->RightBase::code == 23 && d[i].RightBase::code == 23 {{
+        print "BITFIELDS_OK";
+    }}
+    if d->RightBase::conflict == 555 {{
+        print "DYNAMIC:{{}}", d[i].RightBase::conflict;
+        if &d->LeftBase::conflict == &(*d).LeftBase::conflict &&
+           &d->LeftBase::conflict != &d->RightBase::conflict {{
+            print "ADDRESSES_OK";
+        }}
+    }}
+}}
+"#,
+        source.display()
+    );
+    let compiled = compile_cpp_complex_script(&script).await?;
+    assert!(
+        !compiled.uprobe_configs.is_empty(),
+        "{:?}",
+        compiled.failed_targets
+    );
+    let target = spawn_cpp_complex_program().await?;
+    let (code, stdout, stderr) = run_ghostscope_with_script_for_target(&script, 4, &target).await?;
+    target.terminate().await?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for expected in [
+        "BASE:444:555",
+        "DYNAMIC:555",
+        "ADDRESSES_OK",
+        "ALIASES:444:555:555",
+        "BITFIELDS_OK",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected}: {stdout} {stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_invalid_member_selectors() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    for (expr, expected) in [
+        ("d->conflict", "Ambiguous member 'conflict'"),
+        ("d->Missing::conflict", "is not a base"),
+        ("d->other::LeftBase::conflict", "is not a base"),
+        ("(*d)->LeftBase::conflict", "requires a pointer"),
+        ("d->LeftBase::missing", "Unknown member"),
+        ("&d->RightBase::code", "address of a bitfield"),
+        (
+            "(&d)->LeftBase::conflict",
+            "cannot dereference a pointer twice",
+        ),
+    ] {
+        let script = format!(
+            "trace {}:{CPP_AMBIGUOUS_INHERITED_MEMBER_TRACE_LINE} {{ print {expr}; }}",
+            source.display()
+        );
+        let error = match compile_cpp_complex_script(&script).await {
+            Ok(compiled) => {
+                assert!(
+                    compiled.uprobe_configs.is_empty(),
+                    "unexpected success for {expr}"
+                );
+                format!("{:?}", compiled.failed_targets)
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(expected), "{expr}: {error}");
+        if expr == "d->conflict" {
+            assert!(
+                error.contains("LeftBase::conflict") && error.contains("RightBase::conflict"),
+                "{error}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_names_and_references() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    let script = format!(
+        r#"trace {}:112 {{
+    print "SCOPE:{{}}:{{}}:{{}}:{{}}", shared_value, ::shared_value, ns1::shared_value, ::ns1::Foo::s_val;
+    print "OBJECT:{{}}:{{}}:{{}}:{{}}", this->value, ref.x, number, ptr->y;
+    if &ref == original && ptr == &ref {{ print "REF_OK"; }}
+    if this.state == ns1::State::Ready && ns1::Worker::limit == 19 {{ print "ENUM_OK"; }}
+    if nullptr != this && original != nullptr {{ print "PTR_OK"; }}
+    let nullptr = 61;
+    if nullptr == 61 {{ print "SHADOW_OK"; }}
+}}"#,
+        source.display()
+    );
+    let target = spawn_cpp_complex_program().await?;
+    let result = run_ghostscope_with_script_for_target(&script, 4, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for marker in [
+        "SCOPE:99:42:64:7",
+        "OBJECT:123:37:17:41",
+        "REF_OK",
+        "ENUM_OK",
+        "PTR_OK",
+        "SHADOW_OK",
+    ] {
+        assert!(
+            stdout.contains(marker),
+            "missing {marker}: {stdout} {stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_names_reject_invalid_bindings() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let source = binary.with_file_name("main.cpp");
+    for (line, expr, expected) in [
+        (112, "bad::Foo::s_val", "Unknown qualified C++ name"),
+        (112, "::s_val", "Unknown qualified C++ name"),
+        (112, "::ref", "Unknown qualified C++ name"),
+        (112, "ns1::State::Missing", "Unknown qualified C++ name"),
+        (112, "this->state == ns1::Other::Ready", "same enum type"),
+        (112, "this->state == 12", "same enum type"),
+        (112, "number == nullptr", "with a pointer"),
+        (112, "original < nullptr", "with a pointer"),
+        (115, "this->value", "no C++ object parameter"),
+    ] {
+        let script = format!("trace {}:{line} {{ print {expr}; }}", source.display());
+        let error = match compile_cpp_complex_script(&script).await {
+            Ok(result) => {
+                assert!(
+                    result.uprobe_configs.is_empty(),
+                    "unexpected success: {expr}"
+                );
+                format!("{:?}", result.failed_targets)
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(expected), "{expr}: {error}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_standard_library() -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let result = run_ghostscope_with_script_for_target(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "TXT:{}:{}:{}", ns1::short_text,ns1::heap_text,ns1::bytes;
+    print "EMPTY:{}:{}", ns1::empty_text,ns1::empty_ids;
+    print "IDS:{}:{}", ns1::ids, ns1::Box<ns1::Box<int>>::count;
+    let i=1;
+    print "SELECT:{}:{}:{}",ns1::ids[0],ns1::ids[i],ns1::rows[i].y;
+    if &ns1::ids[i] == ns1::second_id && ns1::rows[0].x == 12 { print "ELEMENT_OK"; }
+    print "OOB:{}:{}",ns1::ids[3],ns1::empty_ids[0];
+}
+"#,
+        5,
+        &target,
+    )
+    .await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for expected in [
+        r#"TXT:"tiny":"a string that uses heap storage":"a\0\xff""#,
+        r#"EMPTY:"":[]"#,
+        "IDS:[10, -20, 30]:37",
+        "SELECT:10:-20:42",
+        "ELEMENT_OK",
+    ] {
+        assert!(
+            stdout.contains(expected),
+            "missing {expected}: {stdout} {stderr}"
+        );
+    }
+    let mut errors = stdout
+        .lines()
+        .filter(|line| line.trim_start().starts_with("OOB:"))
+        .peekable();
+    assert!(errors.peek().is_some(), "missing OOB output: {stdout}");
+    for line in errors {
+        assert_eq!(
+            line.matches("<address compute failed>").count(),
+            2,
+            "{line}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_standard_library_capture_limit_does_not_limit_indexing() -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let result = common::runner::GhostscopeRunner::new()
+        .with_script(
+            r#"trace ns1::Foo::bar(int) {
+            print "CAP:{}", ns1::ids;
+            print "LAST:{}", ns1::ids[2];
+        }"#,
+        )
+        .with_config_content("[ebpf]\nmem_dump_cap = 9\n")
+        .attach_to(&target)
+        .timeout_secs(5)
+        .enable_sysmon_for_target(false)
+        .run()
+        .await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    assert!(
+        stdout.contains("CAP:[10, -20] <truncated: capture limit>") && stdout.contains("LAST:30"),
+        "{stdout} {stderr}"
+    );
+    Ok(())
+}
+
+async fn check_cpp_objects(script: &str, expected: &[&str]) -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let result = run_ghostscope_with_script_for_target(script, 6, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    assert!(!stdout.contains("UNEXPECTED"), "{stdout}");
+    for item in expected {
+        assert!(stdout.contains(item), "missing {item}: {stdout} {stderr}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_objects_request() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace api::Server::handle(const std::shared_ptr<api::Request>&) {
+    if request != nullptr && request->method == "POST" {
+        print "REQ:{}:{}:{}", request->url,request->headers.size(),request->headers.back();
+        if request->user.has_value() { print "USER:{}",request->user->id; }
+    }
+    if api::none != nullptr && api::none->user.has_value(){print "UNEXPECTED";}
+    if api::zeros == "a" {print "UNEXPECTED";}
+    if api::zeros != "a" {print "BYTES_OK";}
+}
+"#,
+        &[r#"REQ:"/find":3:30"#, "USER:42", "BYTES_OK"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_handles() -> anyhow::Result<()> {
+    check_cpp_objects(r#"
+trace ns1::Foo::bar(int) {
+    print "COUNT:{}:{}:{}:{}",api::request.use_count(),api::none.use_count(),api::expired.expired(),api::weak.use_count();
+    print "ID:{}:{}:{}",api::ptr.get()->id,(*api::ptr).id,api::ref.get().id;
+    print "PAIR:{}:{}:{}",api::pair.first,api::triple.2,api::choice.index();
+    print "MISSING:{}",api::missing.value();
+    print "NULL:{}",api::none->user->id;
+    print "INDEX:{}",api::group.value()[1].id;
+}
+"#,&["COUNT:2:0:1:2","ID:51:51:51","PAIR:7:10:1","MISSING:<address compute failed>","NULL:<address compute failed>","INDEX:102"]).await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_arrow_observers() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "ARROW:{}:{}:{}",api::group->size(),api::group->back().id,api::label->length();
+    print "RAW:{}",api::label.get()->size();
+    print "DISENGAGED:{}",api::no_group->size();
+    print "NO_LABEL:{}",api::no_label->empty();
+}
+"#,
+        &[
+            "ARROW:2:102:5",
+            "RAW:5",
+            "DISENGAGED:<address compute failed>",
+            "NO_LABEL:<address compute failed>",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_empty_storage_observers() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    if api::zero_array.data() == nullptr { print "NULL_ARRAY"; }
+    if api::zero_span.data() == api::a.data() && api::zero_span.data() != nullptr { print "SPAN_POINTER"; }
+    print "INDEX:{}:{}",api::choice.index(),api::no_value.index();
+    print "STATE:{}",api::no_value;
+}
+"#,
+        &["NULL_ARRAY","SPAN_POINTER","INDEX:1:18446744073709551615","STATE:variant::valueless"],
+    ).await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_sequence() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "SEQ:{}:{}:{}:{}",api::a[2],api::s.size(),api::ss.back(),api::s.front();
+    print "META:{}:{}:{}",ns1::ids.capacity(),ns1::empty_ids.empty(),ns1::bytes.length();
+    print "EMPTY:{}",ns1::empty_ids.back();
+    print "NAMES:{}",api::names;
+    print "OPT:{}",api::group;
+    print "VAR:{}",api::choice;
+    print "PAIR:{}",api::pair;
+    print "ITEMS:{}",api::items;
+}
+"#,
+        &[
+            "SEQ:23:3:23:21",
+            "META:3:1:3",
+            "EMPTY:<address compute failed>",
+            r#"NAMES:["alpha", "omega"]"#,
+            "101",
+            "102",
+            r#""chosen""#,
+            r#""hello""#,
+            "shared_ptr",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_nodes() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "BLOCKS:{}",api::queue;
+}
+"#,
+        &["BLOCKS:[126, 127, 128, 129, 130, 131]"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_access() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "AT:{}:{}:{}",api::queue.size(),api::queue[2],api::queue.back();
+    print "SPAN:{}:{}",api::ss,api::a;
+    print "ZERO:{}:{}",api::zero_array,api::zero_array.empty();
+    print "DATA:{}:{}",api::a.data()[1],*api::s.data();
+    print "OOB:{}",api::queue[6];
+}
+"#,
+        &[
+            "AT:6:128:131",
+            "SPAN:[21, 22, 23]:[21, 22, 23]",
+            "ZERO:[]:1",
+            "DATA:22:21",
+            "OOB:<address compute failed>",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_chain() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "LIST:{}:{}",api::chain,api::empty_list;
+    print "LIMIT:{}",api::long_list;
+    print "HASH:{}:{}",api::hash,api::index;
+}
+"#,
+        &[
+            "LIST:[41, 42, 43]:[]",
+            "LIMIT:[1, 2, 3, 4, 5, 6, 7, 8] <truncated: capture limit>",
+            "HASH:[",
+            "12",
+            "13",
+            "second: 11",
+            "second: 22",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_trees() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "ORDERED:{}",api::ordered;
+    print "COUNTS:{}",api::counts;
+}
+"#,
+        &[
+            "ORDERED:[5, 6, 7]",
+            r#"COUNTS:[pair { first: "a", second: 1 }, pair { first: "b", second: 2 }] <truncated: capture limit>"#,
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_compare() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    if api::zeros == api::same { print "SAME"; }
+    if api::different != api::zeros { print "DIFFERENT"; }
+    if api::zeros == api::different { print "UNEXPECTED"; }
+    if "" == ns1::empty_text { print "EMPTY"; }
+    if api::oversized == api::oversized { print "UNEXPECTED"; }
+}
+"#,
+        &["SAME", "DIFFERENT", "EMPTY"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_print_comparison_reports_capture_limit() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "OVER:{}",api::oversized != api::oversized;
+    print "AFTER:{}",api::zeros.size();
+}
+"#,
+        &["ExprError", "AFTER:3"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_objects_reject_unsafe_operations() -> anyhow::Result<()> {
+    init();
+    for (expr, diagnostic) in [
+        ("api::ptr.reset()", "unsupported read-only operation"),
+        ("api::weak->method", "weak_ptr"),
+        ("api::weak->size()", "weak_ptr"),
+        ("api::label.get().size()", "method receiver"),
+        ("api::group->clear()", "unsupported read-only operation"),
+        ("api::triple.3", "tuple index out of range"),
+        ("&api::ptr.get()", "computed value"),
+        ("&api::names.size()", "computed value"),
+        ("&api::names.data()", "computed value"),
+        ("api::ordered[0]", "unsupported read-only operation"),
+    ] {
+        let script = format!("trace ns1::Foo::bar(int) {{ print {expr}; }}");
+        let error = match compile_cpp_complex_script(&script).await {
+            Ok(result) => {
+                assert!(
+                    result.uprobe_configs.is_empty(),
+                    "unexpected success for {expr}"
+                );
+                format!("{:?}", result.failed_targets)
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(error.contains(diagnostic), "{expr}: {error}");
+    }
+    Ok(())
+}

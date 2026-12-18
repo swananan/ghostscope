@@ -217,9 +217,36 @@ impl DwarfAnalyzer {
         mut plan: VariableReadPlan,
         path: &VariableAccessPath,
     ) -> Result<VariableReadPlan> {
+        self.bind_cpp_reference(&mut plan)?;
         for segment in &path.segments {
             let pointer_type_name = plan.type_name.clone();
             self.complete_unknown_pointer_target_type(module_path, &mut plan, &pointer_type_name);
+            if matches!(
+                segment,
+                VariableAccessSegment::Field(_) | VariableAccessSegment::ExplicitMember { .. }
+            ) {
+                let mut object = self
+                    .resolved_type_for_plan(&plan)?
+                    .ok_or_else(|| anyhow::anyhow!("missing type for '{}'", plan.name))?;
+                let pointer = matches!(
+                    crate::strip_type_aliases(&object.summary),
+                    crate::TypeInfo::PointerType { .. }
+                );
+                let member = segment.on_record(pointer)?;
+                if pointer {
+                    object = self
+                        .project_resolved_type(
+                            &object,
+                            &VariableAccessSegment::Dereference,
+                            Some(module_path),
+                        )?
+                        .resolved_type;
+                }
+                let projection = self.project_resolved_type(&object, &member, Some(module_path))?;
+                plan = plan.plan_projected_member(segment, projection)?;
+                self.bind_cpp_reference(&mut plan)?;
+                continue;
+            }
             let layout_segment = self.layout_access_segment(plan.type_id, segment)?;
             let projected_type_id = match plan.type_id {
                 Some(type_id) => self.projected_type_id(type_id, &layout_segment)?,
@@ -254,6 +281,25 @@ impl DwarfAnalyzer {
             diagnostics,
         } = self.visible_variables_with_diagnostics(ctx)?;
 
+        if name == "this" && self.is_cpp_scope(ctx)? {
+            let module = self.module_address_for_context(ctx)?;
+            let scope = ctx
+                .inline_chain
+                .last()
+                .map(|f| f.concrete_die)
+                .or(ctx.function.map(|f| f.declaration))
+                .ok_or_else(|| anyhow::anyhow!("no enclosing C++ function for 'this'"))?;
+            let receiver = self.modules[&module.module_path]
+                .cpp_receiver(scope)?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("no C++ object parameter for 'this' in this scope")
+                })?;
+            let variable =
+                Self::select_cpp_receiver(ctx.normalized_pc, receiver, visible_variables)?;
+            let mut plan = VariableReadPlan::from_visible_variable(variable, Provenance::DirectDie);
+            plan.name = name.into();
+            return Ok(Some(Self::attach_pc_context(ctx, plan)));
+        }
         Self::select_visible_variable_by_name(
             ctx.normalized_pc,
             name,
@@ -433,6 +479,9 @@ impl DwarfAnalyzer {
         name: &str,
         path: &VariableAccessPath,
     ) -> Result<Option<VariableReadPlan>> {
+        if name == "nullptr" && self.is_cpp_scope(ctx)? {
+            anyhow::bail!("nullptr requires a pointer equality or inequality comparison")
+        }
         let Some(plan) = self.plan_variable_by_name(ctx, name)? else {
             return Ok(None);
         };

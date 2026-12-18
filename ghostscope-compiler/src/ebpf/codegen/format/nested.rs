@@ -34,6 +34,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         value: &NestedValueSource,
     ) -> Result<()> {
         match &value.root {
+            NestedValueRootSource::Traversal { layout, slots } => {
+                self.emit_traversal(status_ptr, payload_ptr, *descriptor, *layout, *slots, value)
+            }
             NestedValueRootSource::ProjectedValue { offset, len } => {
                 if *len == 0 {
                     return Ok(());
@@ -103,6 +106,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 },
             ),
             NestedValueRootSource::IndirectSequence {
+                range_capacity,
                 data_offset,
                 data_access_size,
                 length_offset,
@@ -125,6 +129,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     shape: IndirectCaptureShape::Sequence {
                         element_stride: *element_stride,
                         max_elements: *max_elements,
+                        range_capacity: *range_capacity,
                         ring: None,
                     },
                 },
@@ -166,6 +171,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         shape: IndirectCaptureShape::Sequence {
                             element_stride: *element_stride,
                             max_elements: *max_elements,
+                            range_capacity: None,
                             ring: Some(RingCaptureConfig {
                                 start_offset: *start_offset,
                                 start_access_size: *start_access_size,
@@ -357,7 +363,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 slot_stride,
                 slot_count,
                 element,
-                metadata,
+                metadata: Some(metadata),
             } => self.emit_nested_sequence_children(
                 status_ptr,
                 payload_ptr,
@@ -369,6 +375,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 metadata,
                 finish_block,
             )?,
+            NestedValueChildrenSource::Sequence { metadata: None, .. } => {}
             NestedValueChildrenSource::HashTable {
                 first_slot_offset,
                 bucket_slot_stride,

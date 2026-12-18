@@ -129,7 +129,39 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         };
         let mut ring_start = None;
         let mut ring_capacity = None;
-        let mut ring_metadata_valid = None;
+        let mut metadata_valid = None;
+        let range_read = if let IndirectCaptureShape::Sequence {
+            element_stride,
+            range_capacity: Some(offset),
+            ..
+        } = capture.shape
+        {
+            let addr = self
+                .builder
+                .build_int_add(
+                    descriptor.value,
+                    i64_type.const_int(offset, false),
+                    "range_capacity_address",
+                )
+                .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+            let read = self.generate_memory_read_with_diagnostics(
+                descriptor.with_value(addr),
+                ghostscope_dwarf::MemoryAccessSize::U64,
+                Some(status_ptr),
+                "range_capacity",
+            )?;
+            let (count, valid) = self.checked_pointer_range(
+                data_address,
+                length_value,
+                read.value.into_int_value(),
+                element_stride,
+            )?;
+            original_len = count;
+            metadata_valid = Some(valid);
+            Some((addr, read))
+        } else {
+            None
+        };
         if let Some((ring, _, start_read, _, capacity_read)) = &ring_reads {
             let start = start_read.value.into_int_value();
             let capacity = capacity_read.value.into_int_value();
@@ -217,7 +249,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     "indirect_ring_indices_valid",
                 )
                 .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
-            ring_metadata_valid = Some(
+            metadata_valid = Some(
                 self.builder
                     .build_and(indices_valid, length_valid, "indirect_ring_metadata_valid")
                     .map_err(|error| CodeGenError::LLVMError(error.to_string()))?,
@@ -282,6 +314,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .as_ref()
             .map(|(_, _, _, capacity_member, capacity_read)| {
                 (capacity_read.helper_result, *capacity_member)
+            })
+            .or_else(|| {
+                range_read
+                    .as_ref()
+                    .map(|(addr, read)| (read.helper_result, *addr))
             })
             .unwrap_or((length_read.helper_result, length_member));
         if let Some((_, start_member, start_read, _, _)) = &ring_reads {
@@ -362,6 +399,42 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 "indirect_is_empty",
             )
             .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
+        if let Some(metadata_valid) = metadata_valid {
+            // Empty rings can have zero capacity. A pointer range must
+            // still have valid endpoints even when its length is zero.
+            let metadata_valid = if ring_reads.is_some() {
+                self.builder
+                    .build_or(is_empty, metadata_valid, "ring_empty_or_valid")
+                    .map_err(|error| CodeGenError::LLVMError(error.to_string()))?
+            } else {
+                metadata_valid
+            };
+            let metadata_ok = self
+                .context
+                .append_basic_block(function, "indirect_metadata_valid");
+            let metadata_error = self
+                .context
+                .append_basic_block(function, "indirect_metadata_invalid");
+            self.builder
+                .build_conditional_branch(metadata_valid, metadata_ok, metadata_error)
+                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
+
+            self.builder.position_at_end(metadata_error);
+            self.builder
+                .build_store(
+                    status_ptr,
+                    self.context
+                        .i8_type()
+                        .const_int(VariableStatus::AccessError as u64, false),
+                )
+                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
+            self.mark_any_fail()?;
+            self.builder
+                .build_unconditional_branch(continue_block)
+                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
+
+            self.builder.position_at_end(metadata_ok);
+        }
         let empty_block = self.context.append_basic_block(function, "indirect_empty");
         let nonempty_block = self
             .context
@@ -385,33 +458,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
 
         self.builder.position_at_end(nonempty_block);
-        if let Some(metadata_valid) = ring_metadata_valid {
-            let ring_valid_block = self
-                .context
-                .append_basic_block(function, "indirect_ring_valid");
-            let ring_invalid_block = self
-                .context
-                .append_basic_block(function, "indirect_ring_invalid");
-            self.builder
-                .build_conditional_branch(metadata_valid, ring_valid_block, ring_invalid_block)
-                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
-
-            self.builder.position_at_end(ring_invalid_block);
-            self.builder
-                .build_store(
-                    status_ptr,
-                    self.context
-                        .i8_type()
-                        .const_int(VariableStatus::AccessError as u64, false),
-                )
-                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
-            self.mark_any_fail()?;
-            self.builder
-                .build_unconditional_branch(continue_block)
-                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
-
-            self.builder.position_at_end(ring_valid_block);
-        }
         let capture_capacity =
             indirect_capture_capacity(reserved_len, capture.max_len, capture.shape);
         let (unit_size, max_units) = match capture.shape {

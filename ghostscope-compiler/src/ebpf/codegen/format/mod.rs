@@ -5,6 +5,7 @@ mod hash_table;
 mod indirect;
 mod nested;
 mod pieces;
+mod traversal;
 mod validation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +49,7 @@ enum IndirectCaptureShape {
         element_stride: u64,
         max_elements: usize,
         ring: Option<RingCaptureConfig>,
+        range_capacity: Option<u64>,
     },
 }
 
@@ -327,7 +329,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         break;
                     }
                     let expr = &args[ai];
-                    let a = self.compile_print_expr_with_builtin_exprerror(expr, |ctx| {
+                    let a = self.compile_print_expr_with_diagnostics(expr, |ctx| {
                         ctx.resolve_expr_to_arg(expr)
                     })?;
                     complex_args.push(a);
@@ -1090,7 +1092,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 status_ptr,
                 self.context
                     .i8_type()
-                    .const_int(VariableStatus::OffsetsUnavailable as u64, false),
+                    .const_int(address.unavailable_status as u64, false),
             )
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
         self.mark_any_fail()?;
@@ -1214,7 +1216,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 status_ptr,
                 self.context
                     .i8_type()
-                    .const_int(VariableStatus::OffsetsUnavailable as u64, false),
+                    .const_int(address.unavailable_status as u64, false),
             )
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
         self.mark_any_fail()?;
@@ -1413,7 +1415,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 status_ptr,
                 self.context
                     .i8_type()
-                    .const_int(VariableStatus::OffsetsUnavailable as u64, false),
+                    .const_int(address.unavailable_status as u64, false),
             )
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
         self.mark_any_fail()?;
@@ -2143,6 +2145,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 },
             ),
             ComplexArgSource::IndirectSequence {
+                range_capacity,
                 descriptor,
                 data_offset,
                 data_access_size,
@@ -2166,6 +2169,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     shape: IndirectCaptureShape::Sequence {
                         element_stride: *element_stride,
                         max_elements: *max_elements,
+                        range_capacity: *range_capacity,
                         ring: None,
                     },
                 },
@@ -2208,6 +2212,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         shape: IndirectCaptureShape::Sequence {
                             element_stride: *element_stride,
                             max_elements: *max_elements,
+                            range_capacity: None,
                             ring: Some(RingCaptureConfig {
                                 start_offset: *start_offset,
                                 start_access_size: *start_access_size,
@@ -2439,6 +2444,7 @@ mod complex_format_layout_tests {
             access_path: Vec::new(),
             data_len: ghostscope_protocol::INDIRECT_SEQUENCE_HEADER_SIZE + max_len,
             source: ComplexArgSource::IndirectSequence {
+                range_capacity: None,
                 descriptor: RuntimeAddress::available(context.i64_type().const_zero(), context),
                 data_offset: 0,
                 data_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
@@ -3049,6 +3055,7 @@ mod complex_format_layout_tests {
                 IndirectCaptureShape::Sequence {
                     element_stride: 4,
                     max_elements: 3,
+                    range_capacity: None,
                     ring: Some(RingCaptureConfig {
                         start_offset: 8,
                         start_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
@@ -3359,6 +3366,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 4,
                 max_elements: 2,
+                range_capacity: None,
                 ring: None,
             },
         });
@@ -3400,6 +3408,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 0,
                 max_elements: 4,
+                range_capacity: None,
                 ring: None,
             },
         });
@@ -3420,6 +3429,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 4,
                 max_elements: 4,
+                range_capacity: None,
                 ring: Some(RingCaptureConfig {
                     start_offset: 8,
                     start_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
@@ -3454,6 +3464,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 4,
                 max_elements: 4,
+                range_capacity: None,
                 ring: Some(RingCaptureConfig {
                     start_offset: 8,
                     start_access_size: ghostscope_dwarf::MemoryAccessSize::U64,

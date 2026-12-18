@@ -325,6 +325,14 @@ fn parse_function_name(pair: Pair<Rule>) -> Result<String> {
         .into_inner()
         .next()
         .ok_or(ParseError::InvalidExpression)?;
+    if name.as_rule() == Rule::cpp_signature
+        && ghostscope_dwarf::CppSignature::parse(name.as_str()).is_none()
+    {
+        return Err(ParseError::SyntaxError(format!(
+            "Invalid C++ signature '{}'",
+            name.as_str()
+        )));
+    }
     let name = if name.as_rule() == Rule::string {
         &name.as_str()[1..name.as_str().len() - 1]
     } else {

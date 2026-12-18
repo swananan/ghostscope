@@ -97,6 +97,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         {
             return Ok(());
         }
+        if matches!(e,Expr::MemberAccess(_,s) if s.call)
+            && self.query_access_layout(e)?.is_some_and(|(ty, _)| {
+                matches!(
+                    ghostscope_dwarf::strip_type_aliases(&ty),
+                    DwarfType::PointerType { .. }
+                )
+            })
+        {
+            return Ok(());
+        }
         match self.query_dwarf_for_complex_expr(e) {
             Ok(Some(var)) => {
                 let Some(ty) = var.dwarf_type.as_ref() else {
@@ -195,8 +205,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             BO::Add => {
                 let left_is_ptr = self.is_dynamic_indexable_pointer_base(left)?;
                 let right_is_ptr = self.is_dynamic_indexable_pointer_base(right)?;
-                let left_is_literal = Self::integer_literal_value(left).is_some();
-                let right_is_literal = Self::integer_literal_value(right).is_some();
+                let left_is_literal = crate::sema::integer_literal_value(left).is_some();
+                let right_is_literal = crate::sema::integer_literal_value(right).is_some();
 
                 if (left_is_ptr && !right_is_ptr && !right_is_literal)
                     || (right_is_ptr && !left_is_ptr && !left_is_literal)
@@ -209,7 +219,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             }
             BO::Subtract => {
                 let left_is_ptr = self.is_dynamic_indexable_pointer_base(left)?;
-                let right_is_literal = Self::integer_literal_value(right).is_some();
+                let right_is_literal = crate::sema::integer_literal_value(right).is_some();
 
                 if left_is_ptr && !right_is_literal {
                     return Ok(true);
@@ -280,65 +290,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
             }
         }
-        // Special-case: explicit address-of must yield a pointer-sized address
         if let E::AddressOf(inner) = e {
-            // Support alias variables transparently: &alias -> address of aliased DWARF expr
-            let resolved_inner: &E = if let E::Variable(name) = inner.as_ref() {
-                if self.alias_variable_exists(name) {
-                    // Owned target for query
-                    if let Some(target) = self.get_alias_variable(name) {
-                        if let Some(var) = self.query_dwarf_for_complex_expr(&target)? {
-                            let status_ptr = if self.condition_context_active {
-                                Some(self.get_or_create_cond_error_slot()?)
-                            } else {
-                                None
-                            };
-                            let pc_address = self.get_compile_time_context()?.pc_address;
-                            return self.variable_read_plan_to_runtime_address(
-                                &var, pc_address, status_ptr,
-                            );
-                        } else {
-                            return Err(CodeGenError::TypeError(
-                                "cannot take address of unresolved expression".into(),
-                            ));
-                        }
-                    } else {
-                        return Err(CodeGenError::TypeError(
-                            "cannot take address of unresolved expression".into(),
-                        ));
-                    }
-                } else {
-                    inner.as_ref()
-                }
-            } else {
-                inner.as_ref()
-            };
-
-            if let E::ArrayAccess(array_expr, index_expr) = resolved_inner {
-                if let Some(element_lvalue) =
-                    self.compile_dynamic_array_element_address(array_expr, index_expr)?
-                {
-                    return Ok(element_lvalue.address);
-                }
-            }
-
-            if let Some(lvalue) = self.dynamic_lvalue_address_and_type(resolved_inner)? {
-                return Ok(lvalue.address);
-            }
-
-            if let Some(var) = self.query_dwarf_for_complex_expr(resolved_inner)? {
-                let status_ptr = if self.condition_context_active {
-                    Some(self.get_or_create_cond_error_slot()?)
-                } else {
-                    None
-                };
-                let pc_address = self.get_compile_time_context()?.pc_address;
-                return self.variable_read_plan_to_runtime_address(&var, pc_address, status_ptr);
-            } else {
-                return Err(CodeGenError::TypeError(
-                    "cannot take address of unresolved expression".into(),
-                ));
-            }
+            return self.address_of_expr(inner);
         }
 
         if let Some(address) = self.dynamic_pointer_arithmetic_address(e)? {
@@ -387,7 +340,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         if let E::BinaryOp { left, op, right } = e {
             if matches!(op, BO::Add) {
                 // alias + K
-                if let Some(k) = Self::integer_literal_value(right) {
+                if let Some(k) = crate::sema::integer_literal_value(right) {
                     if let Ok(base) =
                         self.resolve_runtime_address_from_expr_internal(left, visited, depth + 1)
                     {
@@ -400,7 +353,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     }
                 }
                 // K + alias
-                if let Some(k) = Self::integer_literal_value(left) {
+                if let Some(k) = crate::sema::integer_literal_value(left) {
                     if let Ok(base) =
                         self.resolve_runtime_address_from_expr_internal(right, visited, depth + 1)
                     {
@@ -413,7 +366,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     }
                 }
             } else if matches!(op, BO::Subtract) {
-                if let Some(k) = Self::integer_literal_value(right) {
+                if let Some(k) = crate::sema::integer_literal_value(right) {
                     if let Ok(base) =
                         self.resolve_runtime_address_from_expr_internal(left, visited, depth + 1)
                     {
@@ -427,6 +380,29 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?;
                         return Ok(base.with_value(value));
                     }
+                }
+            }
+        }
+        if matches!(e,E::MemberAccess(_,s) if s.call) {
+            if let Some(lvalue) = self.dynamic_lvalue_address_and_type(e)? {
+                if matches!(
+                    ghostscope_dwarf::strip_type_aliases(&lvalue.type_info.resolved_type.summary),
+                    DwarfType::PointerType { .. }
+                ) {
+                    if lvalue.type_info.computed {
+                        return Ok(lvalue.address);
+                    }
+                    let status = if self.condition_context_active {
+                        Some(self.get_or_create_cond_error_slot()?)
+                    } else {
+                        None
+                    };
+                    return self.metadata_read(
+                        lvalue.address,
+                        0,
+                        ghostscope_dwarf::MemoryAccessSize::U64,
+                        status,
+                    );
                 }
             }
         }
@@ -483,6 +459,32 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
     }
 
+    pub(super) fn address_of_expr(&mut self, inner: &Expr) -> Result<RuntimeAddress<'ctx>> {
+        if let Some(lvalue) = self.dynamic_lvalue_address_and_type(inner)? {
+            if lvalue.type_info.computed {
+                return Err(CodeGenError::TypeError(
+                    "cannot take the address of a computed value".into(),
+                ));
+            }
+            crate::sema::check_addressable_type(&lvalue.type_info.resolved_type.summary)
+                .map_err(CodeGenError::TypeError)?;
+            return Ok(lvalue.address);
+        }
+        let plan = self.query_dwarf_for_complex_expr(inner)?.ok_or_else(|| {
+            CodeGenError::TypeError("cannot take address of unresolved expression".into())
+        })?;
+        if let Some(ty) = &plan.dwarf_type {
+            crate::sema::check_addressable_type(ty).map_err(CodeGenError::TypeError)?;
+        }
+        let status = if self.condition_context_active {
+            Some(self.get_or_create_cond_error_slot()?)
+        } else {
+            None
+        };
+        let pc = self.get_compile_time_context()?.pc_address;
+        self.variable_read_plan_to_runtime_address(&plan, pc, status)
+    }
+
     fn dynamic_pointer_arithmetic_address(
         &mut self,
         expr: &Expr,
@@ -528,7 +530,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         offset_expr: &Expr,
         subtract: bool,
     ) -> Result<Option<RuntimeAddress<'ctx>>> {
-        if Self::integer_literal_value(offset_expr).is_some() {
+        if crate::sema::integer_literal_value(offset_expr).is_some() {
             return Ok(None);
         }
 

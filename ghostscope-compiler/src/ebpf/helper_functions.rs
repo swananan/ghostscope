@@ -2100,6 +2100,8 @@ mod architecture_tests {
             // Missing offsets produce zero-sized reads. The destination must
             // still be fully initialized before consumers inspect its bytes.
             let missing = RuntimeAddress {
+                unavailable_status:
+                    ghostscope_protocol::trace_event::VariableStatus::OffsetsUnavailable,
                 value: context.i64_type().const_zero(),
                 offsets_found: context.bool_type().const_zero(),
             };

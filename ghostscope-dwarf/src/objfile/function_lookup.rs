@@ -1211,7 +1211,102 @@ impl LoadedObjfile {
         )
     }
 
+    /// A short DWARF name is useful for discovery but does not prove a
+    /// signature. Verify each candidate against its own linkage/origin.
+    pub(crate) fn cpp_overloads(&self, query: &crate::CppSignature) -> Vec<(String, Vec<u64>)> {
+        let leaf = query.leaf();
+        self.cpp_signature_candidates(
+            leaf,
+            |full| crate::CppSignature::demangled(full).is_some_and(|sig| sig.leaf() == leaf),
+            |full| crate::CppSignature::demangled(full).is_some_and(|sig| query.matches(&sig)),
+        )
+    }
+
+    fn cpp_signature_candidates(
+        &self,
+        leaf: &str,
+        include: impl Fn(&str) -> bool,
+        matches_query: impl Fn(&str) -> bool,
+    ) -> Vec<(String, Vec<u64>)> {
+        let mut indices = self.matching_function_candidate_indices(leaf);
+        let entries = {
+            let ix = self
+                .lightweight_index
+                .read()
+                .expect("lightweight index lock poisoned");
+            indices.extend(ix.function_candidate_indices_by_fragment(leaf));
+            indices.sort_unstable();
+            indices.dedup();
+            indices
+                .into_iter()
+                .filter_map(|i| ix.entry(i).cloned())
+                .collect::<Vec<_>>()
+        };
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in entries {
+            if !seen.insert((entry.unit_offset, entry.die_offset)) {
+                continue;
+            }
+            let linkage = self.unit(entry.unit_offset).ok().and_then(|unit| {
+                let die = unit.entry(entry.die_offset).ok()?;
+                resolve_linkage_name_with_origins(self.dwarf(), &unit, &die)
+                    .ok()
+                    .flatten()
+            });
+            let symbol = linkage.as_deref().unwrap_or(entry.name.as_ref());
+            let Some(full) = crate::core::demangle::demangle_by_lang(entry.language, symbol) else {
+                continue;
+            };
+            if include(&full) {
+                let addresses = self.compute_addresses_for_entry(&entry);
+                if !addresses.is_empty() {
+                    out.push((full, addresses))
+                }
+            }
+        }
+        // Stripped modules can still supply an exact exported Itanium symbol.
+        if !out.iter().any(|(name, _)| matches_query(name)) {
+            for (symbol, addresses) in &self.text_symbol_starts_by_name {
+                if !symbol.starts_with("_Z")
+                    || (!leaf.starts_with("operator") && !symbol.contains(leaf))
+                {
+                    continue;
+                }
+                if let Some(full) = crate::core::demangle::demangle_by_lang(None, symbol) {
+                    if include(&full) {
+                        out.push((full, addresses.to_vec()))
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn lookup_function_addresses_any(&self, name: &str) -> Vec<u64> {
+        if let Some((path, _)) = name.split_once('(') {
+            // A quoted operator or complex declarator outside our grammar
+            // still requires exact evidence. Never retry as a short name.
+            let query = crate::CppSignature::parse(name);
+            let leaf = query.as_ref().map_or_else(
+                || crate::core::symbol_names::plain_leaf(path.trim()),
+                |sig| sig.leaf(),
+            );
+            let matches = |full: &str| match &query {
+                Some(sig) => {
+                    crate::CppSignature::demangled(full).is_some_and(|other| sig.matches(&other))
+                }
+                None => full == name || crate::core::symbol_names::plain_leaf(full) == name,
+            };
+            let mut addresses = self
+                .cpp_signature_candidates(leaf, matches, matches)
+                .into_iter()
+                .flat_map(|(_, addresses)| addresses)
+                .collect::<Vec<_>>();
+            addresses.sort_unstable();
+            addresses.dedup();
+            return addresses;
+        }
         let addrs = self.lookup_function_addresses(name);
         if !addrs.is_empty() {
             return addrs;

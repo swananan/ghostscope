@@ -27,7 +27,12 @@ hex_address = @{ "0x" ~ ASCII_HEX_DIGIT+ }
 module_hex_address = { file_path ~ ":" ~ hex_address }
 wildcard_pattern = @{ identifier ~ "*" }
 source_line = { file_path ~ ":" ~ line_number }
-function_name = { qualified_identifier | string }
+function_name = { cpp_signature | qualified_identifier | string }
+// Keep the module colon separate. The shared type parser validates the
+// balanced template arguments and cv/ref suffixes inside this token.
+cpp_signature = @{ identifier ~ (("::" ~ identifier) | ("<" ~ (!("(" | "{" | "}") ~ ANY)*))*
+    ~ (" " | "\t")* ~ "(" ~ (!("(" | ")" | "{" | "}") ~ ANY)* ~ ")"
+    ~ ((" " | "\t")* ~ ("const" | "volatile" | "&&" | "&"))* }
 module_function = ${ file_path ~ ":" ~ !":" ~ function_name }
 qualified_identifier = @{ identifier ~ ("::" ~ identifier)* }
 
@@ -98,12 +103,9 @@ factor = {
     float |
     int |
     special_var |
-    array_access |      // prefer array[index].field over chain_access to avoid premature match
-    chain_access |      // allow a.b.c and a.b.c[expr] (trailing index only)
-    member_access |
     pointer_deref |
     address_of |
-    identifier |
+    value_name |
     "(" ~ expr ~ ")"
 }
 
@@ -117,19 +119,22 @@ cast_call = { "cast" ~ "(" ~ expr ~ "," ~ string ~ ")" }
 
 special_var = @{ "$" ~ (ASCII_ALPHANUMERIC | "_")+ }
 
+// Only expression roots may select the global namespace.
+value_name = { "::"? ~ value_component ~ ("::" ~ value_component)* }
+// Only a scope component may carry template arguments. Require the adjacent
+// trailing :: so comparisons and shifts keep their normal precedence.
+value_component = @{ identifier ~ ("<" ~ (!">::" ~ (ASCII_ALPHANUMERIC | "_" | "<" | ">" | "::" | "," | " " | "\t" | "*" | "&"))* ~ ">" ~ &"::")? }
+
 // Complex variable access patterns
-complex_variable = { chain_access | array_access | member_access | pointer_deref | address_of }
 postfix_access = { postfix_base ~ postfix_suffix+ }
-postfix_base = { cast_call | special_var | identifier | "(" ~ expr ~ ")" }
+postfix_base = { cast_call | special_var | value_name | "(" ~ expr ~ ")" }
 postfix_suffix = { member_suffix | index_suffix }
-member_suffix = { "." ~ (tuple_index | identifier) }
+member_suffix = { "." ~ tuple_index | member_op ~ identifier ~ ("::" ~ identifier)* ~ empty_call? }
+empty_call = { "(" ~ ")" }
+member_op = { "->" | "." }
 index_suffix = { "[" ~ expr ~ "]" }
 
-chain_access = { identifier ~ ("." ~ identifier)* ~ ("[" ~ expr ~ "]")? }
-array_access = { identifier ~ "[" ~ expr ~ "]" ~ ("." ~ identifier)* }
-// Ensure member_access doesn't preempt cases followed by '[' (those should be parsed by chain_access)
-member_access = { identifier ~ ("." ~ identifier)+ ~ !("[") }
-unary_target = _{ "(" ~ expr ~ ")" | postfix_access | cast_call | complex_variable | special_var | identifier }
+unary_target = _{ postfix_access | "(" ~ expr ~ ")" | cast_call | pointer_deref | address_of | special_var | value_name }
 pointer_deref = { "*" ~ unary_target }
 address_of = { "&" ~ unary_target }
 

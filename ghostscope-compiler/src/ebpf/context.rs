@@ -102,6 +102,7 @@ pub type Result<T> = std::result::Result<T, CodeGenError>;
 pub(crate) struct RuntimeAddress<'ctx> {
     pub value: IntValue<'ctx>,
     pub offsets_found: IntValue<'ctx>,
+    pub unavailable_status: ghostscope_protocol::trace_event::VariableStatus,
 }
 
 impl<'ctx> RuntimeAddress<'ctx> {
@@ -109,6 +110,8 @@ impl<'ctx> RuntimeAddress<'ctx> {
         Self {
             value,
             offsets_found: context.bool_type().const_int(1, false),
+            unavailable_status:
+                ghostscope_protocol::trace_event::VariableStatus::OffsetsUnavailable,
         }
     }
 
@@ -116,6 +119,8 @@ impl<'ctx> RuntimeAddress<'ctx> {
         Self {
             value,
             offsets_found,
+            unavailable_status:
+                ghostscope_protocol::trace_event::VariableStatus::OffsetsUnavailable,
         }
     }
 

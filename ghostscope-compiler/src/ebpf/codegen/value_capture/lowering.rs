@@ -348,7 +348,15 @@ pub(in crate::ebpf::codegen) fn compile_nested_value_source(
             Ok(None)
         }
         ghostscope_dwarf::ValueNestedPlan::Sequence { element } => {
-            for slot_count in (1..=max_sequence_elements).rev() {
+            let limit = if matches!(
+                plan.capture,
+                ghostscope_dwarf::ValueCapturePlan::Traversal(_)
+            ) {
+                max_sequence_elements.min(8)
+            } else {
+                max_sequence_elements
+            };
+            for slot_count in (1..=limit).rev() {
                 let Some((output_type, root, root_payload_len)) =
                     compile_nested_root_source(plan, budget, Some(slot_count), None)?
                 else {
@@ -387,7 +395,14 @@ pub(in crate::ebpf::codegen) fn compile_nested_value_source(
                 if total_len > budget {
                     continue;
                 }
-                let metadata = nested_sequence_metadata(&plan.capture)?;
+                let metadata = if matches!(
+                    plan.capture,
+                    ghostscope_dwarf::ValueCapturePlan::Traversal(_)
+                ) {
+                    None
+                } else {
+                    Some(nested_sequence_metadata(&plan.capture)?)
+                };
                 return Ok(Some(NestedValueSource {
                     output_type,
                     presentation: plan.presentation.clone(),
@@ -478,6 +493,46 @@ pub(in crate::ebpf::codegen) fn compile_nested_root_source(
                 ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE + max_len,
             )
         }
+        ghostscope_dwarf::ValueCapturePlan::Traversal(layout) => {
+            let header = ghostscope_protocol::INDIRECT_SEQUENCE_HEADER_SIZE;
+            if budget < header || layout.stride == 0 {
+                return Ok(None);
+            }
+            let stride = layout.stride as usize;
+            let slots = sequence_elements.unwrap_or_else(|| ((budget - header) / stride).min(8));
+            if slots > (budget - header) / stride {
+                return Ok(None);
+            }
+            (
+                plan.root_type.summary.clone(),
+                NestedValueRootSource::Traversal {
+                    layout: *layout,
+                    slots,
+                },
+                header + slots * stride,
+            )
+        }
+        ghostscope_dwarf::ValueCapturePlan::PointerRange(r) => {
+            if budget < ghostscope_protocol::INDIRECT_SEQUENCE_HEADER_SIZE {
+                return Ok(None);
+            }
+            let (max_elements, max_len, data_len) =
+                nested_sequence_capture_limits(budget, r.stride, sequence_elements, false)?;
+            (
+                plan.root_type.summary.clone(),
+                NestedValueRootSource::IndirectSequence {
+                    range_capacity: Some(r.capacity),
+                    data_offset: r.start,
+                    length_offset: r.end,
+                    data_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+                    length_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+                    element_stride: r.stride,
+                    max_elements,
+                    max_len,
+                },
+                data_len,
+            )
+        }
         ghostscope_dwarf::ValueCapturePlan::IndirectSequence {
             data,
             length,
@@ -494,6 +549,7 @@ pub(in crate::ebpf::codegen) fn compile_nested_root_source(
             (
                 plan.root_type.summary.clone(),
                 NestedValueRootSource::IndirectSequence {
+                    range_capacity: None,
                     data_offset,
                     data_access_size,
                     length_offset,
@@ -755,6 +811,12 @@ pub(in crate::ebpf::codegen) fn nested_sequence_metadata(
     capture: &ghostscope_dwarf::ValueCapturePlan,
 ) -> Result<NestedSequenceMetadataSource> {
     match capture {
+        ghostscope_dwarf::ValueCapturePlan::PointerRange(r) => Ok(NestedSequenceMetadataSource {
+            data_offset: r.start,
+            data_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+            element_stride: r.stride,
+            ring: None,
+        }),
         ghostscope_dwarf::ValueCapturePlan::IndirectSequence {
             data,
             length,

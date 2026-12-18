@@ -1183,6 +1183,60 @@ fn test_inspect_bundle_without_target_files_or_privileges() -> Result<()> {
 }
 
 #[test]
+fn test_cpp_standard_library_prepared_without_debug_info() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let fixture = Fixture::new(false)?;
+    let dir = fixture.directory.path();
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cpp_complex_program/main.cpp");
+    successful(
+        Command::new("g++")
+            .args(["-g", "-O0", "-std=c++17", "-Wl,--build-id"])
+            .arg(source)
+            .arg("-o")
+            .arg(&fixture.binary)
+            .output()?,
+    )?;
+    split_debug(&fixture.binary)?;
+    let bundle = dir.join("cpp.gsb");
+    let script = r#"trace ns1::Foo::bar(int) {
+        print "CPP:{}:{}:{}", ns1::short_text, ns1::ids, ns1::rows[1].y;
+    }"#;
+    successful(fixture.prepare(script, &bundle)?)?;
+    fs::remove_file(&fixture.debug)?;
+    if !ghostscope_loader::KernelCapabilities::detect_for_startup(false)?.supports_uprobe_multi {
+        eprintln!("C++ bundle prepared, replay requires process-scoped multi-uprobes");
+        return Ok(());
+    }
+    let target = ChildGuard(Command::new(&fixture.binary).spawn()?);
+    let stdout = dir.join("stdout");
+    let stderr = dir.join("stderr");
+    let mut tracer = ChildGuard(
+        fixture
+            .command()
+            .arg("run-bundle")
+            .arg(&bundle)
+            .args([
+                "-p",
+                &target.0.id().to_string(),
+                "--no-status",
+                "--script-output",
+                "plain",
+            ])
+            .stdout(Stdio::from(File::create(&stdout)?))
+            .stderr(Stdio::from(File::create(&stderr)?))
+            .spawn()?,
+    );
+    wait_for_bundle_output(&mut tracer, &stdout, &stderr, |out| {
+        out.contains(r#"CPP:"tiny":[10, -20, 30]:42"#)
+    })?;
+    Ok(())
+}
+
+#[test]
 fn test_prepared_bundle_unprivileged_roundtrip_without_debug_info() -> Result<()> {
     common::init();
     if !host_topology()? {

@@ -20,7 +20,7 @@
 
 GhostScope 是一个 **面向源码语义的用户态追踪器**。有 DWARF 调试信息时，它可以在不由调试器控制目标暂停的前提下，按函数、源码行或指令粒度设点，打印真正重要的信息，并输出源码感知的调用栈。
 
-C 的端到端覆盖最完整。对于 Rust 目标，GhostScope 为常用值提供定向支持，并会对应用、标准库和 inline backtrace 栈帧中的符号进行 demangle。准确的支持边界见[源语言支持现状](docs/zh/scripting.md#源语言支持现状)和[使用限制](docs/zh/limitations.md#1-语言支持)。
+C 的端到端覆盖最完整。对于 C++ 目标，GhostScope 可以选择重载、访问引用并读取 [libstdc++ 对象](docs/zh/scripting.md#c-只读操作)，无需执行目标代码。对于 Rust 目标，GhostScope 为常用值提供定向支持，并会对应用、标准库和 inline backtrace 栈帧中的符号进行 demangle。准确的支持边界见[源语言支持现状](docs/zh/scripting.md#源语言支持现状)和[使用限制](docs/zh/limitations.md#1-语言支持)。
 
 > *"The most effective debugging tool is still careful thought, coupled with judiciously placed print statements."* — Brian Kernighan
 

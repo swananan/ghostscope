@@ -134,7 +134,32 @@ fn variable_selection_keeps_inner_match_over_outer_diagnostic() {
 }
 
 #[test]
-fn variable_selection_keeps_readable_this_over_unavailable_inline_this() {
+fn confirmed_cpp_receiver_never_falls_back_to_a_readable_outer_this() {
+    let id = crate::DieRef {
+        module: crate::ModuleId(1),
+        cu: crate::CuId::primary(1),
+        offset: 17,
+    };
+    let mut outer = visible_var("this", 0);
+    outer.declaration = Some(crate::DieRef { offset: 8, ..id });
+    let mut inner = visible_var("<unnamed>", 2);
+    inner.declaration = Some(id);
+    inner.is_inline_receiver = true;
+    assert_eq!(
+        DwarfAnalyzer::select_cpp_receiver(0x1234, id, vec![outer.clone(), inner.clone()]).unwrap(),
+        inner
+    );
+    inner.availability = Availability::OptimizedOut;
+    for variables in [vec![outer.clone()], vec![outer, inner]] {
+        assert!(matches!(
+            DwarfAnalyzer::select_cpp_receiver(0x1234, id, variables),
+            Err(VariableLookupError::Unavailable { .. })
+        ));
+    }
+}
+
+#[test]
+fn legacy_variable_selection_keeps_readable_this_without_cpp_context() {
     let mut unavailable = visible_var("this", 2);
     unavailable.is_inline_receiver = true;
     unavailable.availability = Availability::OptimizedOut;
