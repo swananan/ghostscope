@@ -138,6 +138,11 @@ template struct Box<Box<int>>;
 #include "standard.h"
 #endif
 
+#ifdef WITH_SPLIT_VIEWS
+extern "C" void split_views(std::string_view text, std::string_view empty,
+                            std::string_view longer);
+#endif
+
 static void touch_globals() {
     g_counter += 1;
     s_internal += 2;
@@ -174,6 +179,9 @@ int main() {
         acc += ns1::ambiguous_inherited_member_probe(&ambiguous);
 #if __cplusplus >= 202002L
         server.handle(api::request);
+#endif
+#ifdef WITH_SPLIT_VIEWS
+        split_views(ns1::bytes, ns1::empty_text, ns1::heap_text);
 #endif
         touch_globals();
         std::this_thread::sleep_for(std::chrono::milliseconds(1000));

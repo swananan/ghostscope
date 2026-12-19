@@ -125,6 +125,34 @@ pub(in crate::ebpf::codegen) fn compile_nested_variant_condition(
     }
 }
 
+/// Match by physical offset, independently of register order or source language.
+/// The DWARF planner already checked that pieces cover the object without gaps.
+/// Never use a partial or optimized-out field as a pointer or a length.
+pub(in crate::ebpf::codegen) fn split_byte_fields(
+    pieces: &[ghostscope_dwarf::PlannedPiece],
+    data: &ghostscope_dwarf::TypeProjection,
+    length: &ghostscope_dwarf::TypeProjection,
+) -> Result<[ghostscope_dwarf::PlannedPiece; 2]> {
+    let field = |projection, role| {
+        let (offset, width) = metadata_member(projection, role)?;
+        pieces.iter().find(|piece| {
+            piece.byte_offset as u64 == offset && piece.byte_size == 8
+                && width == ghostscope_dwarf::MemoryAccessSize::U64
+                && !matches!(piece.source, ghostscope_dwarf::PlannedPieceSource::Unavailable)
+        }).cloned().ok_or_else(|| CodeGenError::DwarfError(format!(
+            "split byte descriptor requires one available 8-byte piece for {role} at offset {offset}"
+        )))
+    };
+    let data = field(data, "data")?;
+    let length = field(length, "length")?;
+    if data.byte_offset == length.byte_offset {
+        return Err(CodeGenError::DwarfError(
+            "split byte descriptor fields overlap".into(),
+        ));
+    }
+    Ok([data, length])
+}
+
 pub(in crate::ebpf::codegen) fn metadata_member(
     projection: &ghostscope_dwarf::TypeProjection,
     role: &str,

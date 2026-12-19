@@ -144,7 +144,7 @@ fn complex_format_static_payload_len(arg: &ComplexArg<'_>) -> Option<usize> {
         }
         ComplexArgSource::NestedValue { .. } => None,
         ComplexArgSource::MemDumpDynamic { .. } => None,
-        ComplexArgSource::IndirectBytes { .. } => None,
+        ComplexArgSource::IndirectBytes { .. } | ComplexArgSource::SplitBytes { .. } => None,
         ComplexArgSource::IndirectSequence { .. } => None,
         ComplexArgSource::IndirectRingSequence { .. } => None,
         ComplexArgSource::IndirectHashTable { .. } => None,
@@ -193,7 +193,9 @@ fn plan_complex_format_layout(
             static_payload_total += payload_len;
         } else if let ComplexArgSource::MemDumpDynamic { max_len, .. } = &arg.source {
             dynamic_max_lens.push(*max_len);
-        } else if let ComplexArgSource::IndirectBytes { max_len, .. } = &arg.source {
+        } else if let ComplexArgSource::IndirectBytes { max_len, .. }
+        | ComplexArgSource::SplitBytes { max_len, .. } = &arg.source
+        {
             dynamic_max_lens.push(
                 ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE.saturating_add(*max_len),
             );
@@ -2120,6 +2122,18 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 address,
                 *len_value,
                 reserved_len,
+            ),
+            ComplexArgSource::SplitBytes {
+                fields,
+                module_for_offsets,
+                max_len,
+            } => self.emit_split_bytes(
+                status_ptr,
+                var_data_ptr,
+                reserved_len,
+                fields,
+                module_for_offsets.as_deref(),
+                *max_len,
             ),
             ComplexArgSource::IndirectBytes {
                 descriptor,

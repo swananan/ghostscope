@@ -587,3 +587,32 @@ fn unlowerable_variant_condition_is_not_reported_as_a_capture_budget() {
     );
     assert!(diagnostics[0].path.contains("variant0"));
 }
+
+#[test]
+fn split_byte_fields_follow_the_layout_and_require_complete_metadata() {
+    use ghostscope_dwarf::{PlannedPiece, PlannedPieceSource, PlannedValue};
+    let register = |byte_offset, dwarf_reg| PlannedPiece {
+        byte_offset,
+        byte_size: 8,
+        source: PlannedPieceSource::Value(PlannedValue::RegisterValue {
+            dwarf_reg,
+            size: MemoryAccessSize::U64,
+        }),
+    };
+    let length = projection(8);
+    let mut data = projection(8);
+    data.layout = TypeProjectionLayout::Member { offset: 8 };
+    let mut pieces = [register(0, 5), register(8, 4)];
+    assert_eq!(
+        split_byte_fields(&pieces, &data, &length).unwrap(),
+        [register(8, 4), register(0, 5)]
+    );
+    assert_eq!(split_byte_fields(&pieces, &length, &data).unwrap(), pieces);
+    assert!(split_byte_fields(&pieces, &data, &data).is_err());
+    assert!(split_byte_fields(&pieces, &data, &projection(4)).is_err());
+    pieces[0].byte_size = 4;
+    assert!(split_byte_fields(&pieces, &data, &length).is_err());
+    pieces[0].byte_size = 8;
+    pieces[1].source = PlannedPieceSource::Unavailable;
+    assert!(split_byte_fields(&pieces, &data, &length).is_err());
+}

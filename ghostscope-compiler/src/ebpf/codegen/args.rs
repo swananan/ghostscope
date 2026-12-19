@@ -739,6 +739,40 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             "Split variable has no DWARF type information".to_string(),
                         )
                     })?;
+                    // The cap bounds the string payload, not the descriptor itself.
+                    if let Some(ghostscope_dwarf::ValueReadPlan {
+                        capture:
+                            ghostscope_dwarf::ValueCapturePlan::IndirectBytes {
+                                data,
+                                length,
+                                excluded_tail_bytes: 0,
+                            },
+                        presentation,
+                        nested: None,
+                        diagnostics,
+                        ..
+                    }) = semantic_plan.as_ref()
+                    {
+                        let fields = split_byte_fields(pieces, data, length)?;
+                        let max_len = self.compile_options.mem_dump_cap as usize;
+                        let arg = ComplexArg {
+                            var_name_index: self.trace_context.add_variable_name(display_name)?,
+                            type_index: self
+                                .trace_context
+                                .add_type_with_presentation(dwarf_type, presentation.clone())?,
+                            access_path: Vec::new(),
+                            data_len: ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE
+                                .saturating_add(max_len),
+                            source: ComplexArgSource::SplitBytes {
+                                fields: Box::new(fields),
+                                module_for_offsets: Self::module_path_for_offsets(
+                                    materialized.module_path.as_deref(),
+                                )?,
+                                max_len,
+                            },
+                        };
+                        return Ok(self.diagnosed_arg(arg, diagnostics.clone()));
+                    }
                     let data_len = usize::try_from(dwarf_type.size())
                         .map_err(|error| CodeGenError::DwarfError(error.to_string()))?;
                     if data_len > self.compile_options.mem_dump_cap as usize {
@@ -1363,6 +1397,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             }
             ComplexArgSource::MemDump { .. }
             | ComplexArgSource::MemDumpDynamic { .. }
+            | ComplexArgSource::SplitBytes { .. }
             | ComplexArgSource::IndirectBytes { .. }
             | ComplexArgSource::IndirectSequence { .. }
             | ComplexArgSource::IndirectRingSequence { .. }

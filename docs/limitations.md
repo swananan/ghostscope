@@ -101,10 +101,14 @@ scalar reconstruction returns zero for the entire value on any fragment failure.
 Fields and constant array indices can be projected from byte-aligned pieces or
 scalar aggregate values. Missing fields display `<unavailable: optimized out>`
 without preventing access to other fields; missing padding is not a field value.
-Scalar arithmetic requires all requested bytes to be available. SIMD/FP registers,
-`DW_OP_bit_piece`, bitfield extraction from aggregate values, taking the address
-of a value without target memory storage, and semantic adapter captures remain
-unsupported.
+Scalar arithmetic requires all requested bytes to be available.
+
+GhostScope can print a split `std::string_view` when the adapter identifies
+the pointer and length and each occupies one complete, available eight-byte
+piece. The capture limit applies to the string contents. A field spread over
+multiple pieces is unsupported. Other split semantic captures, SIMD/FP
+registers, `DW_OP_bit_piece`, bitfield extraction from aggregate values, and
+taking the address of a value without target memory storage remain unsupported.
 
 ### 8. Dynamically Loaded Libraries (dlopen)
 GhostScope scans `/proc/PID/maps` at startup, and runtime map-change monitoring refreshes module mappings for `-p <pid>` and standalone `-t <path>` runs while sysmon is enabled. For `bt`/`backtrace`, a later event can request compact CFI for the specific `dlopen` module it reached; GhostScope neither eagerly indexes every new mapping nor retains full runtime-module DWARF. This remains subject to the configured runtime module count/time limits, `backtrace_unwind_rows_max_entries`, and the map-change race noted above. Set `backtrace_runtime_modules = false` or pass `--no-backtrace-runtime-modules` to keep module-offset/raw-address degradation without automatic CFI loading.

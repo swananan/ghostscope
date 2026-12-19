@@ -718,6 +718,47 @@ trace ns1::Foo::bar(int) {
 }
 
 #[tokio::test]
+async fn test_cpp_split_string_views() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("cpp_complex_program")?;
+    let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(&binary).await?;
+    let addresses = analyzer.lookup_function_addresses("split_views");
+    let pc = analyzer.resolve_pc(addresses.first().expect("missing split_views"))?;
+    for name in ["text", "empty", "longer"] {
+        let plan = analyzer
+            .plan_variable_by_name(&pc, name)?
+            .expect("missing argument");
+        assert!(
+            matches!(plan.location, ghostscope_dwarf::VariableLocation::Pieces(_)),
+            "{name} must exercise DW_OP_piece: {plan:?}"
+        );
+    }
+
+    let target = spawn_cpp_complex_program().await?;
+    let result = common::runner::GhostscopeRunner::new()
+        .with_script(r#"trace split_views { print "VIEWS:{}:{}:{}", text, empty, longer; }"#)
+        .with_config_content("[ebpf]\nmem_dump_cap = 3\n")
+        .attach_to(&target)
+        .timeout_secs(5)
+        .enable_sysmon_for_target(false)
+        .run()
+        .await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    let mut views = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("VIEWS:"))
+        .peekable();
+    assert!(views.peek().is_some(), "{stdout} {stderr}");
+    for line in views {
+        assert_eq!(line, r#"VIEWS:"a\0\xff":"":"a s" <truncated: byte limit>"#);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_cpp_unsigned_container_expressions() -> anyhow::Result<()> {
     init();
     let target = spawn_cpp_complex_program().await?;

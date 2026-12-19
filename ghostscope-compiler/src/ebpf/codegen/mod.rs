@@ -66,6 +66,12 @@ enum ComplexArgSource<'ctx> {
         len_value: inkwell::values::IntValue<'ctx>,
         max_len: usize,
     },
+    /// The byte pointer and length occupy separate DWARF pieces.
+    SplitBytes {
+        fields: Box<[ghostscope_dwarf::PlannedPiece; 2]>,
+        module_for_offsets: Option<String>,
+        max_len: usize,
+    },
     /// Bounded byte capture through a pointer-and-length descriptor.
     IndirectBytes {
         descriptor: RuntimeAddress<'ctx>,
