@@ -54,6 +54,7 @@ inline void make_valueless() {
         // A failed construction leaves this libstdc++ variant valueless.
     }
 }
+std::vector<unsigned long long> wide{18446744073709551613ULL};
 std::vector<std::string> names{"alpha", "omega"};
 std::vector<std::shared_ptr<Request>> items{request, none};
 std::optional<std::vector<User>> group = std::vector<User>{{101}, {102}};

@@ -718,6 +718,36 @@ trace ns1::Foo::bar(int) {
 }
 
 #[tokio::test]
+async fn test_cpp_unsigned_container_expressions() -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let script = r#"
+trace ns1::Foo::bar(int) {
+    let i = 0;
+    print "WIDE:{}:{}:{}:{}:{}:{}", api::wide[0], api::wide[0] > 99, 99 < api::wide.back(),
+        api::wide[i] >> 63, api::wide.front() / 3, ns1::ids[1] < 0;
+}
+"#;
+    let result = run_ghostscope_with_script_for_target(script, 5, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    let mut lines = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("WIDE:"))
+        .peekable();
+    assert!(lines.peek().is_some(), "{stdout} {stderr}");
+    for line in lines {
+        assert_eq!(
+            line,
+            "WIDE:18446744073709551613:true:true:1:6148914691236517204:true"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_cpp_objects_sequence() -> anyhow::Result<()> {
     check_cpp_objects(
         r#"
