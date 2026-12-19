@@ -1,6 +1,83 @@
 use super::*;
 
+struct IndirectPayload<'ctx> {
+    data_address: IntValue<'ctx>,
+    original_len: IntValue<'ctx>,
+    shape: IndirectCaptureShape,
+    max_len: usize,
+    metadata_valid: Option<IntValue<'ctx>>,
+    ring: Option<(IntValue<'ctx>, IntValue<'ctx>)>,
+}
+
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
+    pub(super) fn emit_split_bytes(
+        &mut self,
+        status_ptr: PointerValue<'ctx>,
+        var_data_ptr: PointerValue<'ctx>,
+        reserved_len: usize,
+        fields: &[ghostscope_dwarf::PlannedPiece; 2],
+        module_hint: Option<&str>,
+        max_len: usize,
+    ) -> Result<()> {
+        let shape = IndirectCaptureShape::Bytes;
+        if !self.indirect_header_fits(status_ptr, reserved_len, shape)? {
+            return Ok(());
+        }
+        let function = self.current_function("capture split byte descriptor")?;
+        let finish = self
+            .context
+            .append_basic_block(function, "split_bytes_finish");
+        let capture = crate::ebpf::helper_functions::MemoryReadErrorCapture {
+            status_ptr,
+            payload_ptr: var_data_ptr,
+            reserved_len,
+        };
+        let mut read = |piece: &ghostscope_dwarf::PlannedPiece, role| {
+            let value = self.with_memory_read_error_capture(capture, |ctx| {
+                ctx.load_piece_value(piece, role, Some(status_ptr), module_hint)
+            })?;
+            self.continue_if_piece_available(status_ptr, finish, role)?;
+            Ok::<_, CodeGenError>(value)
+        };
+        let data_address = read(&fields[0], "split_data")?;
+        let original_len = read(&fields[1], "split_length")?;
+        self.emit_indirect_payload(
+            status_ptr,
+            var_data_ptr,
+            reserved_len,
+            finish,
+            IndirectPayload {
+                data_address,
+                original_len,
+                shape,
+                max_len,
+                metadata_valid: None,
+                ring: None,
+            },
+        )
+    }
+
+    fn indirect_header_fits(
+        &mut self,
+        status_ptr: PointerValue<'ctx>,
+        reserved_len: usize,
+        shape: IndirectCaptureShape,
+    ) -> Result<bool> {
+        if reserved_len >= shape.prefix_len() {
+            return Ok(true);
+        }
+        self.builder
+            .build_store(
+                status_ptr,
+                self.context
+                    .i8_type()
+                    .const_int(VariableStatus::Truncated as u64, false),
+            )
+            .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
+        self.mark_any_fail()?;
+        Ok(false)
+    }
+
     pub(super) fn emit_complex_format_indirect(
         &mut self,
         status_ptr: PointerValue<'ctx>,
@@ -9,23 +86,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         reserved_len: usize,
         capture: IndirectCaptureConfig,
     ) -> Result<()> {
-        let prefix_len = capture.shape.prefix_len();
-        if reserved_len < prefix_len {
-            self.builder
-                .build_store(
-                    status_ptr,
-                    self.context
-                        .i8_type()
-                        .const_int(VariableStatus::Truncated as u64, false),
-                )
-                .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
-            self.mark_any_fail()?;
+        if !self.indirect_header_fits(status_ptr, reserved_len, capture.shape)? {
             return Ok(());
         }
-
         let i64_type = self.context.i64_type();
-        let i32_type = self.context.i32_type();
-        let ptr_type = self.context.ptr_type(AddressSpace::default());
         let ring_config = match capture.shape {
             IndirectCaptureShape::Sequence { ring, .. } => ring,
             IndirectCaptureShape::Bytes => None,
@@ -127,8 +191,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 .map_err(|error| CodeGenError::LLVMError(error.to_string()))?
                 .into_int_value()
         };
-        let mut ring_start = None;
-        let mut ring_capacity = None;
+        let mut ring_bounds = None;
         let mut metadata_valid = None;
         let range_read = if let IndirectCaptureShape::Sequence {
             element_stride,
@@ -254,8 +317,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     .build_and(indices_valid, length_valid, "indirect_ring_metadata_valid")
                     .map_err(|error| CodeGenError::LLVMError(error.to_string()))?,
             );
-            ring_start = Some(start);
-            ring_capacity = Some(capacity);
+            ring_bounds = Some((start, capacity));
         }
 
         let current_status = self
@@ -356,6 +418,42 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
 
         self.builder.position_at_end(metadata_ok_block);
+        self.emit_indirect_payload(
+            status_ptr,
+            var_data_ptr,
+            reserved_len,
+            continue_block,
+            IndirectPayload {
+                data_address,
+                original_len,
+                shape: capture.shape,
+                max_len: capture.max_len,
+                metadata_valid,
+                ring: ring_bounds,
+            },
+        )
+    }
+
+    /// Both address-backed and split descriptors share bounds, truncation and read errors.
+    fn emit_indirect_payload(
+        &mut self,
+        status_ptr: PointerValue<'ctx>,
+        var_data_ptr: PointerValue<'ctx>,
+        reserved_len: usize,
+        continue_block: inkwell::basic_block::BasicBlock<'ctx>,
+        capture: IndirectPayload<'ctx>,
+    ) -> Result<()> {
+        let function = self.current_function("capture indirect payload")?;
+        let prefix_len = capture.shape.prefix_len();
+        let i64_type = self.context.i64_type();
+        let i32_type = self.context.i32_type();
+        let ptr_type = self.context.ptr_type(AddressSpace::default());
+        let IndirectPayload {
+            data_address,
+            original_len,
+            metadata_valid,
+            ..
+        } = capture;
         let length_prefix_ptr = self
             .builder
             .build_pointer_cast(var_data_ptr, ptr_type, "indirect_length_prefix")
@@ -402,7 +500,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         if let Some(metadata_valid) = metadata_valid {
             // Empty rings can have zero capacity. A pointer range must
             // still have valid endpoints even when its length is zero.
-            let metadata_valid = if ring_reads.is_some() {
+            let metadata_valid = if capture.ring.is_some() {
                 self.builder
                     .build_or(is_empty, metadata_valid, "ring_empty_or_valid")
                     .map_err(|error| CodeGenError::LLVMError(error.to_string()))?
@@ -607,7 +705,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .build_pointer_cast(byte_payload_ptr, ptr_type, "indirect_destination")
             .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
         let read_outcome;
-        if let (Some(start), Some(capacity)) = (ring_start, ring_capacity) {
+        if let Some((start, capacity)) = capture.ring {
             let available_before_wrap = self
                 .builder
                 .build_int_sub(capacity, start, "indirect_ring_available_before_wrap")

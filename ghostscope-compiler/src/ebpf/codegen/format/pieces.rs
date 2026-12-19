@@ -83,7 +83,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         Ok(())
     }
 
-    fn continue_if_piece_available(
+    pub(super) fn continue_if_piece_available(
         &mut self,
         status_ptr: PointerValue<'ctx>,
         finish: inkwell::basic_block::BasicBlock<'ctx>,
