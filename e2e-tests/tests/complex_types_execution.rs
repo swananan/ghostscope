@@ -128,6 +128,77 @@ trace complex_types_program.c:15 {
     Ok(())
 }
 
+// A source line can resolve to multiple PCs at -O3. Some hits have a null
+// friend_ref, so independently filtering numeric lines loses event alignment.
+fn check_o3_friend_events(stdout: &str) -> anyhow::Result<()> {
+    use regex::Regex;
+    let members = Regex::new(r"O3_FRIEND_MEMBERS AGE=(\d+)\s+DATA=(-?\d+)\s+FLAGS=(-?\d+)")?;
+    let division = Regex::new(r"O3_FRIEND_DIV AGE=(-?\d+)\s+DATA=(-?\d+)\s+FLAGS=(-?\d+)")?;
+    let array = Regex::new(r"O3_FRIEND_DYNAMIC_ARR IDX=(\d+)\s+VAL=(-?\d+)")?;
+    let null = Regex::new(r"O3_FRIEND=0x0+\b")?;
+    let mut checked = 0;
+    for event in stdout.split("O3_COMPLEX I=").skip(1) {
+        if null.is_match(event) {
+            anyhow::ensure!(
+                event.contains("O3_FRIEND_MEMBERS AGE=<error: null pointer dereference>"),
+                "Missing null friend diagnostic: {event}"
+            );
+            continue;
+        }
+        let i = event
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .parse::<i64>()?;
+        let fields = members
+            .captures(event)
+            .ok_or_else(|| anyhow::anyhow!("Missing friend members: {event}"))?;
+        let div = division
+            .captures(event)
+            .ok_or_else(|| anyhow::anyhow!("Missing friend division: {event}"))?;
+        let arr = array
+            .captures(event)
+            .ok_or_else(|| anyhow::anyhow!("Missing friend array: {event}"))?;
+        let age = fields[1].parse::<i64>()?;
+        let data = fields[2].parse::<i64>()?;
+        let flags = fields[3].parse::<i64>()?;
+        let raw = i & 7;
+        let expected_flags = if raw >= 4 { raw - 8 } else { raw };
+        anyhow::ensure!(
+            data == i
+                && flags == expected_flags
+                && div[1].parse::<i64>()? == age / 5
+                && div[2].parse::<i64>()? == data / (i + 1)
+                && div[3].parse::<i64>()? == flags / -2
+                && arr[1].parse::<i64>()? == raw
+                && arr[2].parse::<i64>()? == i * 2,
+            "Inconsistent friend values in O3 event: {event}"
+        );
+        checked += 1;
+    }
+    anyhow::ensure!(checked > 0, "Missing non-null O3 friend event: {stdout}");
+    Ok(())
+}
+
+#[test]
+fn test_o3_friend_checks_keep_null_and_numeric_events_separate() {
+    let null = "O3_COMPLEX I=4 AGE=34
+O3_FRIEND_MEMBERS AGE=<error: null pointer dereference>
+O3_FRIEND_DIV AGE=0 DATA=0 FLAGS=0
+O3_FRIEND=0x0
+";
+    let valid = "O3_COMPLEX I=4 AGE=35
+O3_FRIEND_MEMBERS AGE=35 DATA=4 FLAGS=-4
+O3_FRIEND_DIV AGE=7 DATA=0 FLAGS=2
+O3_FRIEND_DYNAMIC_ARR IDX=4 VAL=8
+O3_FRIEND=0x1234
+";
+    check_o3_friend_events(&format!("{null}{valid}")).unwrap();
+    assert!(check_o3_friend_events(null).is_err());
+    let wrong = valid.replace("AGE=7", "AGE=6");
+    assert!(check_o3_friend_events(&format!("{valid}{null}{wrong}")).is_err());
+}
+
 #[tokio::test]
 async fn test_complex_o3_pointer_members_after_volatile_path() -> anyhow::Result<()> {
     init();
@@ -278,75 +349,7 @@ trace complex_types_program.c:15 {
         saw_consistent_division,
         "Expected O3 member and bitfield division to match printed member values. Samples={samples:?} Div={div_samples:?} STDOUT: {stdout}"
     );
-    let friend_re =
-        Regex::new(r"O3_FRIEND_MEMBERS AGE=([0-9]+)\s+DATA=(-?[0-9]+)\s+FLAGS=(-?[0-9]+)").unwrap();
-    let friend_samples: Vec<(u64, i64, i64)> = stdout
-        .lines()
-        .filter_map(|line| {
-            let caps = friend_re.captures(line)?;
-            Some((
-                caps.get(1)?.as_str().parse::<u64>().ok()?,
-                caps.get(2)?.as_str().parse::<i64>().ok()?,
-                caps.get(3)?.as_str().parse::<i64>().ok()?,
-            ))
-        })
-        .collect();
-    anyhow::ensure!(
-        !friend_samples.is_empty(),
-        "Missing O3 friend member samples. STDOUT: {stdout}"
-    );
-    let saw_consistent_friend = samples.iter().zip(friend_samples.iter()).any(
-        |(
-            &(i_val, _age_val, _data_val, _active_val, _flags_val),
-            &(_friend_age, friend_data, friend_flags),
-        )| {
-            let raw3 = (i_val & 7) as i64;
-            let expected_flags = if raw3 >= 4 { raw3 - 8 } else { raw3 };
-            friend_data == i_val as i64 && friend_flags == expected_flags
-        },
-    );
-    assert!(
-        saw_consistent_friend,
-        "Expected O3 friend member chain to match loop state. Samples={samples:?} Friend={friend_samples:?} STDOUT: {stdout}"
-    );
-    let friend_div_re =
-        Regex::new(r"O3_FRIEND_DIV AGE=(-?[0-9]+)\s+DATA=(-?[0-9]+)\s+FLAGS=(-?[0-9]+)").unwrap();
-    let friend_div_samples: Vec<(i64, i64, i64)> = stdout
-        .lines()
-        .filter_map(|line| {
-            let caps = friend_div_re.captures(line)?;
-            Some((
-                caps.get(1)?.as_str().parse::<i64>().ok()?,
-                caps.get(2)?.as_str().parse::<i64>().ok()?,
-                caps.get(3)?.as_str().parse::<i64>().ok()?,
-            ))
-        })
-        .collect();
-    anyhow::ensure!(
-        !friend_div_samples.is_empty(),
-        "Missing O3 friend division samples. STDOUT: {stdout}"
-    );
-    let saw_consistent_friend_division = samples
-        .iter()
-        .zip(friend_samples.iter())
-        .zip(friend_div_samples.iter())
-        .any(
-            |(
-                (
-                    &(i_val, _age_val, _data_val, _active_val, _flags_val),
-                    &(friend_age, friend_data, friend_flags),
-                ),
-                &(friend_age_div, friend_data_div, friend_flags_div),
-            )| {
-                friend_age_div == friend_age as i64 / 5
-                    && friend_data_div == friend_data / (i_val as i64 + 1)
-                    && friend_flags_div == friend_flags / -2
-            },
-        );
-    assert!(
-        saw_consistent_friend_division,
-        "Expected O3 friend member division to match printed friend values. Samples={samples:?} Friend={friend_samples:?} FriendDiv={friend_div_samples:?} STDOUT: {stdout}"
-    );
+    check_o3_friend_events(&stdout)?;
     let dynamic_arr_re = Regex::new(r"O3_DYNAMIC_ARR IDX=([0-9]+)\s+VAL=(-?[0-9]+)").unwrap();
     let dynamic_arr_samples: Vec<(u64, i64)> = stdout
         .lines()
@@ -392,32 +395,6 @@ trace complex_types_program.c:15 {
             && stdout.contains("O3_DYNAMIC_ARR_ADDR_DEFAULT:0x")
             && stdout.contains("O3_C_DYN_ARR_PTR=0x"),
         "Expected O3 dynamic member-array address prints. STDOUT: {stdout}"
-    );
-    let friend_dynamic_arr_re =
-        Regex::new(r"O3_FRIEND_DYNAMIC_ARR IDX=([0-9]+)\s+VAL=(-?[0-9]+)").unwrap();
-    let friend_dynamic_arr_samples: Vec<(u64, i64)> = stdout
-        .lines()
-        .filter_map(|line| {
-            let caps = friend_dynamic_arr_re.captures(line)?;
-            Some((
-                caps.get(1)?.as_str().parse::<u64>().ok()?,
-                caps.get(2)?.as_str().parse::<i64>().ok()?,
-            ))
-        })
-        .collect();
-    anyhow::ensure!(
-        !friend_dynamic_arr_samples.is_empty(),
-        "Missing O3 nested friend dynamic array-index samples. STDOUT: {stdout}"
-    );
-    let saw_consistent_friend_dynamic_arr =
-        samples.iter().zip(friend_dynamic_arr_samples.iter()).any(
-            |(&(i_val, _age_val, _data_val, _active_val, _flags_val), &(idx, arr_val))| {
-                idx == (i_val & 7) && arr_val == (i_val as i64) * 2
-            },
-        );
-    assert!(
-        saw_consistent_friend_dynamic_arr,
-        "Expected O3 nested friend dynamic array index to match loop state. Samples={samples:?} FriendDynamicArr={friend_dynamic_arr_samples:?} STDOUT: {stdout}"
     );
     assert!(
         stdout.contains("O3_FRIEND_DYNAMIC_ARR_PTR=0x")

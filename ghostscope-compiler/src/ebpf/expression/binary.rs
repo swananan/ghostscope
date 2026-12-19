@@ -1,5 +1,4 @@
 use crate::ebpf::context::{CodeGenError, EbpfContext, Result};
-use crate::ebpf::expression_plan::BinaryIntegerSemantics;
 use crate::script::BinaryOp;
 use inkwell::values::{BasicValueEnum, IntValue};
 use tracing::debug;
@@ -11,7 +10,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         op: BinaryOp,
         right: BasicValueEnum<'ctx>,
     ) -> Result<BasicValueEnum<'ctx>> {
-        self.compile_binary_op_with_ordering(left, op, right, BinaryIntegerSemantics::default())
+        self.compile_binary_op_with_ordering(left, op, right, None)
     }
 
     pub(crate) fn build_signed_int_div_via_udiv(
@@ -245,7 +244,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         left: BasicValueEnum<'ctx>,
         op: BinaryOp,
         right: BasicValueEnum<'ctx>,
-        integer_semantics: BinaryIntegerSemantics,
+        unsigned_width: Option<u32>,
     ) -> Result<BasicValueEnum<'ctx>> {
         use inkwell::values::BasicValueEnum::*;
 
@@ -276,23 +275,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             (IntValue(left_int), IntValue(right_int)) => {
                 let (left_int, right_int) =
                     self.align_int_widths_for_binary_op(left_int, right_int)?;
-                let unsigned_cmp_values = if let Some(bit_width) =
-                    integer_semantics.unsigned_ordering_width
-                {
-                    Some((
-                        self.normalize_int_for_unsigned_compare(
-                            left_int,
-                            bit_width,
-                            "lhs_unsigned_cmp",
-                        )?,
-                        self.normalize_int_for_unsigned_compare(
-                            right_int,
-                            bit_width,
-                            "rhs_unsigned_cmp",
-                        )?,
-                    ))
+                let (left_int, right_int) = if let Some(width) = unsigned_width {
+                    self.normalize_ints_for_unsigned_width(left_int, right_int, width, "binary")?
                 } else {
-                    None
+                    (left_int, right_int)
                 };
                 let result = match op {
                     BinaryOp::Add => self
@@ -307,106 +293,23 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         .builder
                         .build_int_mul(left_int, right_int, "mul")
                         .map_err(|e| CodeGenError::Builder(e.to_string()))?,
-                    BinaryOp::Divide => {
-                        if let Some(bit_width) = integer_semantics.unsigned_division_width {
-                            let (left_int, right_int) = self.normalize_ints_for_unsigned_width(
-                                left_int,
-                                right_int,
-                                bit_width,
-                                "div",
-                            )?;
-                            let result = self
-                                .builder
-                                .build_int_unsigned_div(left_int, right_int, "div")
-                                .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                            self.zero_extend_int_to_i64_if_needed(result, "div_zext_i64")?
-                        } else {
-                            self.build_signed_int_div_via_udiv(left_int, right_int, "div")?
-                        }
-                    }
-                    BinaryOp::Modulo => {
-                        if let Some(bit_width) = integer_semantics.unsigned_division_width {
-                            let (left_int, right_int) = self.normalize_ints_for_unsigned_width(
-                                left_int,
-                                right_int,
-                                bit_width,
-                                "mod",
-                            )?;
-                            let result = self
-                                .builder
-                                .build_int_unsigned_rem(left_int, right_int, "mod")
-                                .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                            self.zero_extend_int_to_i64_if_needed(result, "mod_zext_i64")?
-                        } else {
-                            self.build_signed_int_rem_via_urem(left_int, right_int, "mod")?
-                        }
-                    }
-                    BinaryOp::BitAnd => {
-                        let (left_int, right_int) =
-                            if let Some(bit_width) = integer_semantics.unsigned_bitwise_width {
-                                self.normalize_ints_for_unsigned_width(
-                                    left_int,
-                                    right_int,
-                                    bit_width,
-                                    "bitand",
-                                )?
-                            } else {
-                                (left_int, right_int)
-                            };
-                        let result = self
-                            .builder
-                            .build_and(left_int, right_int, "bitand")
-                            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                        if integer_semantics.unsigned_bitwise_width.is_some() {
-                            self.zero_extend_int_to_i64_if_needed(result, "bitand_zext_i64")?
-                        } else {
-                            result
-                        }
-                    }
-                    BinaryOp::BitXor => {
-                        let (left_int, right_int) =
-                            if let Some(bit_width) = integer_semantics.unsigned_bitwise_width {
-                                self.normalize_ints_for_unsigned_width(
-                                    left_int,
-                                    right_int,
-                                    bit_width,
-                                    "bitxor",
-                                )?
-                            } else {
-                                (left_int, right_int)
-                            };
-                        let result = self
-                            .builder
-                            .build_xor(left_int, right_int, "bitxor")
-                            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                        if integer_semantics.unsigned_bitwise_width.is_some() {
-                            self.zero_extend_int_to_i64_if_needed(result, "bitxor_zext_i64")?
-                        } else {
-                            result
-                        }
-                    }
-                    BinaryOp::BitOr => {
-                        let (left_int, right_int) =
-                            if let Some(bit_width) = integer_semantics.unsigned_bitwise_width {
-                                self.normalize_ints_for_unsigned_width(
-                                    left_int,
-                                    right_int,
-                                    bit_width,
-                                    "bitor",
-                                )?
-                            } else {
-                                (left_int, right_int)
-                            };
-                        let result = self
-                            .builder
-                            .build_or(left_int, right_int, "bitor")
-                            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
-                        if integer_semantics.unsigned_bitwise_width.is_some() {
-                            self.zero_extend_int_to_i64_if_needed(result, "bitor_zext_i64")?
-                        } else {
-                            result
-                        }
-                    }
+                    BinaryOp::Divide if unsigned_width.is_some() => self.builder
+                        .build_int_unsigned_div(left_int, right_int, "div")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?,
+                    BinaryOp::Divide => self.build_signed_int_div_via_udiv(left_int, right_int, "div")?,
+                    BinaryOp::Modulo if unsigned_width.is_some() => self.builder
+                        .build_int_unsigned_rem(left_int, right_int, "mod")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?,
+                    BinaryOp::Modulo => self.build_signed_int_rem_via_urem(left_int, right_int, "mod")?,
+                    BinaryOp::BitAnd => self.builder
+                        .build_and(left_int, right_int, "bitand")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?,
+                    BinaryOp::BitXor => self.builder
+                        .build_xor(left_int, right_int, "bitxor")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?,
+                    BinaryOp::BitOr => self.builder
+                        .build_or(left_int, right_int, "bitor")
+                        .map_err(|e| CodeGenError::Builder(e.to_string()))?,
                     BinaryOp::ShiftLeft => {
                         let right_int = self.mask_shift_amount(right_int, "shl_rhs_mask")?;
                         self.builder
@@ -419,7 +322,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             .build_right_shift(
                                 left_int,
                                 right_int,
-                                integer_semantics.unsigned_right_shift_width.is_none(),
+                                unsigned_width.is_none(),
                                 "shr",
                             )
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?
@@ -440,58 +343,50 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         return Ok(result.into());
                     }
                     BinaryOp::LessThan => {
-                        let predicate = if integer_semantics.unsigned_ordering_width.is_some() {
+                        let predicate = if unsigned_width.is_some() {
                             inkwell::IntPredicate::ULT
                         } else {
                             inkwell::IntPredicate::SLT
                         };
-                        let (left_cmp, right_cmp) =
-                            unsigned_cmp_values.unwrap_or((left_int, right_int));
                         let result = self
                             .builder
-                            .build_int_compare(predicate, left_cmp, right_cmp, "lt")
+                            .build_int_compare(predicate, left_int, right_int, "lt")
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?;
                         return Ok(result.into());
                     }
                     BinaryOp::LessEqual => {
-                        let predicate = if integer_semantics.unsigned_ordering_width.is_some() {
+                        let predicate = if unsigned_width.is_some() {
                             inkwell::IntPredicate::ULE
                         } else {
                             inkwell::IntPredicate::SLE
                         };
-                        let (left_cmp, right_cmp) =
-                            unsigned_cmp_values.unwrap_or((left_int, right_int));
                         let result = self
                             .builder
-                            .build_int_compare(predicate, left_cmp, right_cmp, "le")
+                            .build_int_compare(predicate, left_int, right_int, "le")
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?;
                         return Ok(result.into());
                     }
                     BinaryOp::GreaterThan => {
-                        let predicate = if integer_semantics.unsigned_ordering_width.is_some() {
+                        let predicate = if unsigned_width.is_some() {
                             inkwell::IntPredicate::UGT
                         } else {
                             inkwell::IntPredicate::SGT
                         };
-                        let (left_cmp, right_cmp) =
-                            unsigned_cmp_values.unwrap_or((left_int, right_int));
                         let result = self
                             .builder
-                            .build_int_compare(predicate, left_cmp, right_cmp, "gt")
+                            .build_int_compare(predicate, left_int, right_int, "gt")
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?;
                         return Ok(result.into());
                     }
                     BinaryOp::GreaterEqual => {
-                        let predicate = if integer_semantics.unsigned_ordering_width.is_some() {
+                        let predicate = if unsigned_width.is_some() {
                             inkwell::IntPredicate::UGE
                         } else {
                             inkwell::IntPredicate::SGE
                         };
-                        let (left_cmp, right_cmp) =
-                            unsigned_cmp_values.unwrap_or((left_int, right_int));
                         let result = self
                             .builder
-                            .build_int_compare(predicate, left_cmp, right_cmp, "ge")
+                            .build_int_compare(predicate, left_int, right_int, "ge")
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?;
                         return Ok(result.into());
                     }
@@ -530,6 +425,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?;
                         return Ok(result.into());
                     }
+                };
+                let result = if unsigned_width.is_some() {
+                    self.zero_extend_int_to_i64_if_needed(result, "unsigned_result")?
+                } else {
+                    result
                 };
                 Ok(result.into())
             }

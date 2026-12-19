@@ -7,13 +7,7 @@
 use super::context::{CodeGenError, EbpfContext, Result};
 use crate::script::{BinaryOp, Expr};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct BinaryIntegerSemantics {
-    pub(super) unsigned_ordering_width: Option<u32>,
-    pub(super) unsigned_division_width: Option<u32>,
-    pub(super) unsigned_bitwise_width: Option<u32>,
-    pub(super) unsigned_right_shift_width: Option<u32>,
-}
+use ghostscope_dwarf::CIntegerComparisonType;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum BinaryEmitKind {
@@ -34,7 +28,7 @@ pub(super) struct StringComparisonPlan {
 pub(super) struct BinaryExprPlan {
     pub(super) op: BinaryOp,
     pub(super) emit_kind: BinaryEmitKind,
-    pub(super) integer_semantics: BinaryIntegerSemantics,
+    pub(super) unsigned_width: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,32 +222,55 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             _ => BinaryEmitKind::Eager,
         };
 
-        let integer_semantics = if matches!(emit_kind, BinaryEmitKind::Eager) {
-            BinaryIntegerSemantics {
-                unsigned_ordering_width: shape
-                    .is_ordered
-                    .then(|| self.unsigned_ordering_width_for_exprs(left, right))
-                    .flatten(),
-                unsigned_division_width: shape
-                    .is_division
-                    .then(|| self.unsigned_ordering_width_for_exprs(left, right))
-                    .flatten(),
-                unsigned_bitwise_width: shape
-                    .is_bitwise
-                    .then(|| self.unsigned_ordering_width_for_exprs(left, right))
-                    .flatten(),
-                unsigned_right_shift_width: matches!(op, BinaryOp::ShiftRight)
-                    .then(|| self.unsigned_shift_width_for_expr(left))
-                    .flatten(),
-            }
+        let operand_type = if shape.is_ordered {
+            self.common_integer_type(left, right)
         } else {
-            BinaryIntegerSemantics::default()
+            self.binary_integer_result_type(left, op, right)
         };
+        let unsigned_width = operand_type
+            .filter(|ty| ty.is_unsigned)
+            .map(|ty| (ty.size * 8) as u32);
 
         Ok(BinaryExprPlan {
             op: op.clone(),
             emit_kind,
-            integer_semantics,
+            unsigned_width,
+        })
+    }
+
+    // Reuse the same conversions for emission and for the parent expression.
+    // A comparison produces a boolean even when its operands are unsigned.
+    pub(super) fn binary_integer_result_type(
+        &mut self,
+        left: &Expr,
+        op: &BinaryOp,
+        right: &Expr,
+    ) -> Option<CIntegerComparisonType> {
+        if matches!(op, BinaryOp::ShiftLeft | BinaryOp::ShiftRight) {
+            return self
+                .dwarf_integer_comparison_expr(left)
+                .map(CIntegerComparisonType::promoted);
+        }
+        if BinaryOpShape::from_op(op).is_integer_op {
+            return self.common_integer_type(left, right);
+        }
+        None
+    }
+
+    fn common_integer_type(&mut self, left: &Expr, right: &Expr) -> Option<CIntegerComparisonType> {
+        let lhs = self.dwarf_integer_comparison_expr(left);
+        let rhs = self.dwarf_integer_comparison_expr(right);
+        if lhs.is_none() && rhs.is_none() {
+            return None;
+        }
+        let plan = ghostscope_dwarf::usual_c_arithmetic_comparison_plan(
+            lhs.unwrap_or_else(CIntegerComparisonType::signed_i64),
+            rhs.unwrap_or_else(CIntegerComparisonType::signed_i64),
+        );
+        Some(CIntegerComparisonType {
+            size: plan.size,
+            is_unsigned: plan.is_unsigned,
+            bitfield_width: None,
         })
     }
 }
@@ -262,8 +279,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 struct BinaryOpShape {
     is_integer_op: bool,
     is_ordered: bool,
-    is_division: bool,
-    is_bitwise: bool,
 }
 
 impl BinaryOpShape {
@@ -289,8 +304,6 @@ impl BinaryOpShape {
                     | BinaryOp::GreaterThan
                     | BinaryOp::GreaterEqual
             ),
-            is_division: matches!(op, BinaryOp::Divide | BinaryOp::Modulo),
-            is_bitwise: matches!(op, BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::BitOr),
         }
     }
 }
@@ -339,6 +352,6 @@ mod tests {
         assert!(lt.is_ordered);
 
         let bit_and = BinaryOpShape::from_op(&BinaryOp::BitAnd);
-        assert!(bit_and.is_bitwise);
+        assert!(bit_and.is_integer_op);
     }
 }

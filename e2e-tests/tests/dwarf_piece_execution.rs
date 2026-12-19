@@ -399,15 +399,14 @@ async fn test_dwarf_pieces_capture_register_memory_implicit_and_scalar_values() 
     target.terminate().await?;
     let (exit_code, stdout, stderr) = output?;
     assert_eq!(exit_code, 0, "{stderr}\n{stdout}");
+    // The fixture declares scalar as an eight-byte DW_ATE_unsigned value.
+    let scalar = 0x89ab_cdef_7654_3210u64;
     for expected in [
         format!("first: {}", 0xfeed_face_7654_3210u64),
         format!("second: {}", 0x0123_4567_89ab_cdefu64),
         format!("middle: {}", 0x5544_3322_11cc_bbaau64),
         "IMPLICIT:PiecePair { first: 1, second: 2 }".to_string(),
-        format!(
-            "SCALAR:{}:{}",
-            0x89ab_cdef_7654_3210u64, 0x89ab_cdef_7654_3211u64 as i64
-        ),
+        format!("SCALAR:{scalar}:{}", scalar + 1),
         format!("MEMORY_SCALAR:{}", 0xce76_5432_10cc_bbaau64),
         format!(
             "SIGNED:{}:{}",
@@ -415,7 +414,7 @@ async fn test_dwarf_pieces_capture_register_memory_implicit_and_scalar_values() 
             (0xffcc_bbaau32 as i32) / 2
         ),
         "SIGNED_NEGATIVE".to_string(),
-        format!("AFTER_BAD:{}", 0x89ab_cdef_7654_3210u64),
+        format!("AFTER_BAD:{scalar}"),
     ] {
         assert!(
             stdout.contains(&expected),

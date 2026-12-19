@@ -1,6 +1,6 @@
 use crate::ebpf::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
 use crate::script::Expr;
-use ghostscope_dwarf::{CIntegerComparisonPlan, CIntegerComparisonType, TypeInfo as DwarfType};
+use ghostscope_dwarf::{CIntegerComparisonType, TypeInfo as DwarfType};
 use inkwell::values::BasicValueEnum;
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
@@ -18,15 +18,26 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         ))
     }
 
-    pub(super) fn dwarf_integer_comparison_expr(
+    pub(in crate::ebpf) fn dwarf_integer_comparison_expr(
         &mut self,
         expr: &Expr,
     ) -> Option<CIntegerComparisonType> {
-        if let Expr::Cast { target_type, .. } = expr {
-            return self
-                .resolve_cast_target_type(target_type)
-                .ok()
-                .and_then(|ty| ghostscope_dwarf::c_integer_comparison_type(&ty));
+        match expr {
+            Expr::Cast { target_type, .. } => {
+                return self
+                    .resolve_cast_target_type(target_type)
+                    .ok()
+                    .and_then(|ty| ghostscope_dwarf::c_integer_comparison_type(&ty));
+            }
+            Expr::UnaryBitNot(inner) => {
+                return self
+                    .dwarf_integer_comparison_expr(inner)
+                    .map(CIntegerComparisonType::promoted)
+            }
+            Expr::BinaryOp { left, op, right } => {
+                return self.binary_integer_result_type(left, op, right);
+            }
+            _ => {}
         }
 
         // Dynamic accesses such as vector[i] have a result type even when
@@ -36,45 +47,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .flatten()
             .as_ref()
             .and_then(ghostscope_dwarf::c_integer_comparison_type)
-    }
-
-    fn integer_comparison_plan_for_exprs(
-        &mut self,
-        left: &Expr,
-        right: &Expr,
-    ) -> Option<CIntegerComparisonPlan> {
-        let left_ty = self.dwarf_integer_comparison_expr(left);
-        let right_ty = self.dwarf_integer_comparison_expr(right);
-        if left_ty.is_none() && right_ty.is_none() {
-            return None;
-        }
-
-        Some(ghostscope_dwarf::usual_c_arithmetic_comparison_plan(
-            left_ty.unwrap_or_else(CIntegerComparisonType::signed_i64),
-            right_ty.unwrap_or_else(CIntegerComparisonType::signed_i64),
-        ))
-    }
-
-    pub(in crate::ebpf) fn unsigned_ordering_width_for_exprs(
-        &mut self,
-        left: &Expr,
-        right: &Expr,
-    ) -> Option<u32> {
-        let plan = self.integer_comparison_plan_for_exprs(left, right)?;
-        if plan.is_unsigned {
-            Some((plan.size * 8) as u32)
-        } else {
-            None
-        }
-    }
-
-    pub(in crate::ebpf) fn unsigned_shift_width_for_expr(&mut self, expr: &Expr) -> Option<u32> {
-        let c_type = self.dwarf_integer_comparison_expr(expr)?.promoted();
-        if c_type.is_unsigned {
-            Some((c_type.size * 8) as u32)
-        } else {
-            None
-        }
     }
 
     /// Ensure that when an expression refers to a DWARF-backed variable (not via address-of),
