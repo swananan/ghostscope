@@ -29,12 +29,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 .and_then(|ty| ghostscope_dwarf::c_integer_comparison_type(&ty));
         }
 
-        if let Ok(Some(var)) = self.query_dwarf_for_complex_expr(expr) {
-            if let Some(ref ty) = var.dwarf_type {
-                return ghostscope_dwarf::c_integer_comparison_type(ty);
-            }
-        }
-        None
+        // Dynamic accesses such as vector[i] have a result type even when
+        // their address cannot be described by a static variable read plan.
+        self.query_dwarf_for_access_type(expr)
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(ghostscope_dwarf::c_integer_comparison_type)
     }
 
     fn integer_comparison_plan_for_exprs(
