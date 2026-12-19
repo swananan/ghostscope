@@ -1775,6 +1775,58 @@ async fn test_rust_btree_collection_plans_follow_dwarf_node_layout() -> anyhow::
 }
 
 #[tokio::test]
+async fn test_rust_split_str_parameter() -> anyhow::Result<()> {
+    use common::rust_toolchain::{
+        compile_standalone_fixture_with_codegen_options, fixture_tempdir,
+    };
+    use std::path::Path;
+
+    init();
+    let dir = fixture_tempdir()?;
+    let binary = dir.path().join("rust_split_str_program");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rust_split_str_program/main.rs");
+    compile_standalone_fixture_with_codegen_options(
+        Path::new("rustc"),
+        "active",
+        &source,
+        &binary,
+        &["opt-level=2"],
+    )?;
+    let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(&binary).await?;
+    let addresses = analyzer.lookup_function_addresses("split_str");
+    let pc = analyzer.resolve_pc(addresses.first().expect("missing split_str"))?;
+    let plan = analyzer
+        .plan_variable_by_name(&pc, "text")?
+        .expect("missing text");
+    assert!(
+        matches!(plan.location, ghostscope_dwarf::VariableLocation::Pieces(_)),
+        "{plan:?}"
+    );
+    drop(analyzer);
+
+    let target = common::targets::TargetLauncher::binary(&binary)
+        .current_dir(dir.path())
+        .spawn()
+        .await?;
+    let script = r#"trace split_str { print "SPLIT:{}", text; }"#;
+    let result = run_ghostscope_with_script_for_target(script, 5, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    let mut lines = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("SPLIT:"))
+        .peekable();
+    assert!(lines.peek().is_some(), "{stderr} {stdout}");
+    for line in lines {
+        assert_eq!(line, r#"SPLIT:"left\0right""#);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_rust_script_print_str_values() -> anyhow::Result<()> {
     init();
 

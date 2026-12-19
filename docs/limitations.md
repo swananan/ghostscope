@@ -103,10 +103,11 @@ scalar aggregate values. Missing fields display `<unavailable: optimized out>`
 without preventing access to other fields; missing padding is not a field value.
 Scalar arithmetic requires all requested bytes to be available.
 
-GhostScope can print a split `std::string_view` when the adapter identifies
-the pointer and length and each occupies one complete, available eight-byte
-piece. The capture limit applies to the string contents. A field spread over
-multiple pieces is unsupported. Other split semantic captures, SIMD/FP
+GhostScope can print split pointer-and-length strings such as C++
+`std::string_view` and Rust `&str` when the adapter identifies both fields
+and each occupies one complete, available eight-byte piece. The capture limit
+applies to the string contents. A field spread over multiple pieces is
+unsupported. Other split semantic captures, SIMD/FP
 registers, `DW_OP_bit_piece`, bitfield extraction from aggregate values, and
 taking the address of a value without target memory storage remain unsupported.
 

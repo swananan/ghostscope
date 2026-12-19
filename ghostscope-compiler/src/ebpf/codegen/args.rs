@@ -1285,74 +1285,42 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
 
                 // If pointer side cannot be resolved as DWARF pointer/array, fall back to computed int
-                let compiled = self.compile_expr(expr)?;
-                if let BasicValueEnum::IntValue(iv) = compiled {
-                    let bitw = iv.get_type().get_bit_width();
-                    let (kind, byte_len) = if bitw == 1 {
-                        (TypeKind::Bool, 1)
-                    } else if bitw <= 8 {
-                        (TypeKind::I8, 1)
-                    } else if bitw <= 16 {
-                        (TypeKind::I16, 2)
-                    } else if bitw <= 32 {
-                        (TypeKind::I32, 4)
-                    } else {
-                        (TypeKind::I64, 8)
-                    };
-                    Ok(ComplexArg {
-                        var_name_index: self
-                            .trace_context
-                            .add_variable_name(self.expr_to_name(expr))?,
-                        type_index: self.add_synthesized_type_index_for_kind(kind)?,
-                        access_path: Vec::new(),
-                        data_len: byte_len,
-                        source: ComplexArgSource::ComputedInt {
-                            value: iv,
-                            byte_len,
-                        },
-                    })
-                } else {
-                    Err(CodeGenError::TypeError(
-                        "Non-integer expression not supported in print".to_string(),
-                    ))
-                }
+                self.computed_integer_arg(expr)
             }
-
-            // Binary and other rvalue expressions → compile to computed int
-            other => {
-                let compiled = self.compile_expr(other)?;
-                if let BasicValueEnum::IntValue(iv) = compiled {
-                    let bitw = iv.get_type().get_bit_width();
-                    let (kind, byte_len) = if bitw == 1 {
-                        (TypeKind::Bool, 1)
-                    } else if bitw <= 8 {
-                        (TypeKind::I8, 1)
-                    } else if bitw <= 16 {
-                        (TypeKind::I16, 2)
-                    } else if bitw <= 32 {
-                        (TypeKind::I32, 4)
-                    } else {
-                        (TypeKind::I64, 8)
-                    };
-                    Ok(ComplexArg {
-                        var_name_index: self
-                            .trace_context
-                            .add_variable_name(self.expr_to_name(other))?,
-                        type_index: self.add_synthesized_type_index_for_kind(kind)?,
-                        access_path: Vec::new(),
-                        data_len: byte_len,
-                        source: ComplexArgSource::ComputedInt {
-                            value: iv,
-                            byte_len,
-                        },
-                    })
-                } else {
-                    Err(CodeGenError::TypeError(
-                        "Non-integer expression not supported in print".to_string(),
-                    ))
-                }
-            }
+            other => self.computed_integer_arg(other),
         }
+    }
+
+    fn computed_integer_arg(&mut self, expr: &crate::script::Expr) -> Result<ComplexArg<'ctx>> {
+        let BasicValueEnum::IntValue(value) = self.compile_expr(expr)? else {
+            return Err(CodeGenError::TypeError(
+                "Non-integer expression not supported in print".to_string(),
+            ));
+        };
+        // LLVM integer types carry width but no signedness.
+        let unsigned = self
+            .dwarf_integer_comparison_expr(expr)
+            .is_some_and(|ty| ty.is_unsigned);
+        let (kind, byte_len) = match (value.get_type().get_bit_width(), unsigned) {
+            (1, _) => (TypeKind::Bool, 1),
+            (2..=8, false) => (TypeKind::I8, 1),
+            (2..=8, true) => (TypeKind::U8, 1),
+            (9..=16, false) => (TypeKind::I16, 2),
+            (9..=16, true) => (TypeKind::U16, 2),
+            (17..=32, false) => (TypeKind::I32, 4),
+            (17..=32, true) => (TypeKind::U32, 4),
+            (_, false) => (TypeKind::I64, 8),
+            (_, true) => (TypeKind::U64, 8),
+        };
+        Ok(ComplexArg {
+            var_name_index: self
+                .trace_context
+                .add_variable_name(self.expr_to_name(expr))?,
+            type_index: self.add_synthesized_type_index_for_kind(kind)?,
+            access_path: Vec::new(),
+            data_len: byte_len,
+            source: ComplexArgSource::ComputedInt { value, byte_len },
+        })
     }
 
     /// Emit a single PrintComplexVariable or a single-arg PrintComplexFormat depending on the arg source.

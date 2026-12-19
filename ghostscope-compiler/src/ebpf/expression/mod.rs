@@ -481,7 +481,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     left_val,
                     binary_plan.op,
                     right_val,
-                    binary_plan.integer_semantics,
+                    binary_plan.unsigned_width,
                 )
             }
             Expr::MemberAccess(..)
