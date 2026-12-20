@@ -62,6 +62,23 @@ sudo install -m 755 ghostscope /usr/local/bin/ghostscope
 ghostscope --version
 ```
 
+### Install a local checkout
+
+Install the [build prerequisites](development.md#prerequisites) and Python 3,
+then run these commands from the repository root.
+
+```bash
+bash scripts/install.sh --from-source --profile debug
+"$HOME/.ghostscope/bin/ghostscope" --version
+```
+
+Omit `--profile debug` for a release build. The installer reads the executable
+path from Cargo, including when you set `CARGO_TARGET_DIR`. If an earlier
+privileged build left a read-only target directory, set
+`CARGO_TARGET_DIR="$HOME/.cache/ghostscope/target"` for the install command.
+If the build fails, the previous installation stays in place. Check
+`command -v ghostscope` if the version on your PATH differs from the one above.
+
 ## Post-Installation Setup
 
 ### 1. Verify Installation

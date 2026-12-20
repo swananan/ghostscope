@@ -44,6 +44,9 @@ jobs:
           test "$RELEASE_TAG" = "v$version"
       - name: Verify native architecture
         run: test "$(uname -m)" = "${{ matrix.arch }}"
+      - uses: dtolnay/rust-toolchain@1.98.0
+      - name: Verify source installation and failed build recovery
+        run: python3 scripts/release/smoke_source_install.py
       - name: Build and package release
         run: bash scripts/release/build.sh
       - name: Verify installer with packaged release

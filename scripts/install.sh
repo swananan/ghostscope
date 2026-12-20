@@ -26,7 +26,7 @@ Options:
   --destdir DIR         Optional staging directory prepended to installation paths
   --version VER         Release tag or semver (default: latest)
   --arch ARCH           Target architecture: x86_64/amd64 or aarch64/arm64 (default: host uname -m)
-  --from-source         Build with cargo instead of downloading a release
+  --from-source         Build with cargo and python3 instead of downloading a release
   --profile NAME        Cargo profile when using --from-source (release|debug)
   --skip-config         Do not create ~/.ghostscope/config.toml
   --config-template FILE
@@ -446,6 +446,7 @@ build_from_source() {
   local project_root="$2"
 
   ensure_command cargo
+  ensure_command python3
 
   log "Building GhostScope from source (profile: $profile)"
   local cargo_flags=("--locked" "-p" "$BIN_NAME")
@@ -453,11 +454,23 @@ build_from_source() {
     cargo_flags+=("--release")
   fi
 
-  (cd "$project_root" && cargo build "${cargo_flags[@]}")
-
-  local target_dir="target/$profile"
-  [[ "$profile" == "release" ]] && target_dir="target/release"
-  local bin_path="$project_root/$target_dir/$BIN_NAME"
+  # This function runs inside a command substitution, where Bash can disable
+  # errexit. Check the entire pipeline even if an old executable still exists.
+  local bin_path
+  if ! bin_path="$(
+    (cd "$project_root" && cargo build "${cargo_flags[@]}" --bin "$BIN_NAME" \
+      --message-format=json-render-diagnostics) | python3 -c '
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if (message["reason"] == "compiler-artifact"
+            and message["target"]["name"] == sys.argv[1] and message.get("executable")):
+        print(message["executable"])
+' "$BIN_NAME"
+  )"; then
+    echo "error: source build failed, skipping installation" >&2
+    return 1
+  fi
 
   if [[ ! -x "$bin_path" ]]; then
     echo "error: expected binary not found at $bin_path" >&2
