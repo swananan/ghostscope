@@ -24,6 +24,15 @@ Routine host-host e2e skips the explicit container-topology cases. Run them by
 setting `E2E_RUN_CONTAINER_TOPOLOGY=1` or by using one of the docker-backed
 `E2E_GHOSTSCOPE_SANDBOX`/`E2E_TARGET_SANDBOX` topology settings.
 
+## Generated differential tests
+
+The host suite includes `test_generated_variable_reads`. It builds fresh C, C++
+and Rust targets, then compares each variable and expression with the value
+printed by the running target. This requires Python 3, GCC, G++, rustc and an
+executable temporary directory. See [differential tests](../scripts/differential/README.md)
+for the larger compiler matrix, offline preparation benchmark and attach/detach
+soak test.
+
 ## Value diagnostic contracts
 
 [value_diagnostics_execution.rs](tests/value_diagnostics_execution.rs) checks
