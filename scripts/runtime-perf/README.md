@@ -66,7 +66,13 @@ Optional environment overrides passed by the test:
 
 - **Target elapsed time** comes from the fixture's monotonic clock. The target
   remains behind a stdin barrier until GhostScope emits its post-attach ready
-  marker. Attach, DWARF/LLVM preparation, draining, and shutdown are excluded.
+  marker. Each traced and untraced target then executes 2^25 untimed arithmetic
+  iterations on the selected CPU outside the probed call chain. This reduces
+  bias from CPU frequency changes during the variable wait for attachment.
+  The fixture resets its checksum and signals completion before timing starts.
+  JSON records this interval as `cpu_warmup_ns` even with `--warmups 0`, which
+  controls separate whole-run repetitions. Attach, DWARF/LLVM preparation,
+  CPU warmup, draining and shutdown are excluded from target time.
 - **CPU placement** fixes all targets to the first allowed logical CPU by
   default. GhostScope is pinned to another physical core when topology permits;
   the harness uses remaining cores, or shares the observer CPU when no other

@@ -20,16 +20,20 @@ struct RuntimePayload {
 
 static volatile uint64_t bench_sink;
 
-__attribute__((noinline, noclone))
-static uint64_t runtime_hot_fn(struct RuntimePayload *payload, uint64_t seed,
-                               unsigned long inner_work) {
-    uint64_t acc = seed ^ payload->index;
+static inline uint64_t mix(uint64_t acc, unsigned long inner_work) {
     for (unsigned long i = 0; i < inner_work; ++i) {
         acc ^= acc << 13;
         acc ^= acc >> 7;
         acc ^= acc << 17;
         acc += (uint64_t)i + 0x94d049bb133111ebULL;
     }
+    return acc;
+}
+
+__attribute__((noinline, noclone))
+static uint64_t runtime_hot_fn(struct RuntimePayload *payload, uint64_t seed,
+                               unsigned long inner_work) {
+    uint64_t acc = mix(seed ^ payload->index, inner_work);
     bench_sink ^= acc;
     return acc;
 }
@@ -84,7 +88,18 @@ int main(int argc, char **argv) {
     };
     fprintf(stderr, "READY pid=%ld\n", (long)getpid());
     fflush(stderr);
-    if (fgetc(stdin) == EOF) {
+    if (fgetc(stdin) != 'w') {
+        return 3;
+    }
+
+    /* Warm the pinned CPU after the variable attach delay. Keep this outside
+     * both the probed call chain and the timed interval. */
+    uint64_t warm_start = monotonic_now_ns();
+    bench_sink = mix(warm_start, 1UL << 25);
+    bench_sink = 0;
+    printf("WARMED %" PRIu64 "\n", monotonic_now_ns() - warm_start);
+    fflush(stdout);
+    if (fgetc(stdin) != 's') {
         return 3;
     }
 
