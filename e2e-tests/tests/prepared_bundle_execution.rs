@@ -1545,6 +1545,27 @@ fn test_prepared_bundle_target_backtrace_without_sysmon() -> Result<()> {
 }
 
 #[test]
+fn test_prepare_reports_failed_targets_without_publishing() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let fixture = Fixture::new(false)?;
+    let bundle = fixture.directory.path().join("invalid.gsb");
+    let invalid = "trace bundle_probe { print missing_argument; }";
+    for script in [invalid.to_owned(), format!("{SCRIPT}\n{invalid}")] {
+        let output = fixture.prepare(&script, &bundle)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        ensure!(!output.status.success() && !bundle.exists(), "{stderr}");
+        ensure!(
+            stderr.contains("bundle_probe") && stderr.contains("missing_argument"),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn test_prepared_bundle_rejects_mismatch_and_overwrite() -> Result<()> {
     common::init();
     if !host_topology()? {
