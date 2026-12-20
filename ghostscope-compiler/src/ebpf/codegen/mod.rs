@@ -164,10 +164,10 @@ enum ComplexArgSource<'ctx> {
     ComputedAddress {
         address: RuntimeAddress<'ctx>,
     },
-    // Newly added: a value computed in LLVM at runtime (e.g., expression result)
+    // The argument layout owns the byte length.
     ComputedInt {
         value: inkwell::values::IntValue<'ctx>,
-        byte_len: usize, // typically 8
+        status: Option<IntValue<'ctx>>,
     },
 }
 

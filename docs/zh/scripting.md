@@ -479,7 +479,7 @@ trace api::Server::handle(const std::shared_ptr<api::Request>&) {
 | `string`、`string_view`、`vector`、`array`、`span`、`deque` | `size()`、`empty()`、`front()`、`back()`、`[i]`。连续存储还支持 `data()`，向量支持 `capacity()`，字符串支持 `length()`。 |
 | `map`、`set`、`list`、`unordered_map`、`unordered_set` | 有界展示、`size()`、`empty()`。哈希容器的展示顺序不固定。 |
 
-字符串的 `==` 和 `!=` 先比较长度，再逐字节比较，保留内嵌的零字节。任一侧可以是字面量。字面量不能超过 `ebpf.compare_cap`。两个运行时字符串等长且超过限制时，条件求值和直接打印比较结果都会报告 `ExprError`。出现这个错误时，不能依赖同时打印的布尔值。
+字符串的 `==` 和 `!=` 先比较长度，再逐字节比较，保留内嵌的零字节。任一侧可以是字面量。字面量不能超过 `ebpf.compare_cap`。两个运行时字符串等长且超过限制时，条件求值和直接打印比较结果都会报告 `ExprError`。出错的打印参数显示 `<address compute failed>`，其余参数保留各自的结果。
 
 对 `optional<vector<T>>`，`opt->size()` 和 `(*opt).size()` 执行相同的检查。无值的 `variant` 调用 `index()` 返回 `size_t(-1)`。`array<T, 0>` 的 `data()` 返回空指针，零长度的 span 保留传入的指针。
 
@@ -821,10 +821,10 @@ trace log_activity {
 #### 比较（==、!=、<、<=、>、>=）
 
 - 支持：脚本变量（整数/布尔） 与上述 DWARF 整数类标量。
-- 有序比较 `< <= > >=` 的语义：
+- 整数比较（`==`、`!=`、`<`、`<=`、`>`、`>=`）
   - 脚本整数始终是有符号 `i64`；布尔按 `0`/`1` 参与比较。
   - 显式类型转换使用 `cast(expr, "TYPE")`，详见上文“显式类型转换”。不支持 C/Rust 原生写法，例如 `(uint32_t)x` 或 `x as u32`。
-  - 对 DWARF 侧 C 整数类标量，有序比较会先按 C 的 integer promotions 与 usual arithmetic conversions 选择比较宽度和有符号/无符号语义。
+  - 对于 DWARF 整数类标量，六种比较都遵循 C 的整数提升和通常算术转换规则。例如，`cast(-1, "int") == cast(-1, "unsigned int")` 的结果为真，因为两侧都转换为 `unsigned int`。
   - `char`、`unsigned char`、`short`、`unsigned short` 等窄整数会先提升。按当前支持的 C 目标模型，`int8_t(-5) < uint8_t(250)` 会按有符号 `int` 比较，结果为真。
   - 对有符号/无符号混合比较，GhostScope 会选择转换后的比较宽度和符号。例如 `int32_t(-1) > uint32_t(4000000000)` 按 `uint32_t` 比较；`uint32_t(4000000000) > -10000000000` 则把脚本侧视为有符号 `i64` 参与比较。
   - 如果转换后选择无符号比较，左右两侧会先转换到该无符号宽度，再应用无符号比较谓词。因此 `INT32_MIN < uint32_t(4000000000)` 会保持 C 语义。

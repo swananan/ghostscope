@@ -74,7 +74,11 @@ pub fn c_integer_comparison_type(ty: &TypeInfo) -> Option<CIntegerComparisonType
             bit_size,
             ..
         } => c_integer_comparison_type(underlying_type).map(|mut ty| {
-            ty.size = (*bit_size as u64).max(1).div_ceil(8);
+            // Wider fields keep the declared integer rank. Rounding a 33-bit
+            // field to five bytes would introduce a fictitious 40-bit operand.
+            if *bit_size <= 32 {
+                ty.size = u64::from(*bit_size).max(1).div_ceil(8);
+            }
             ty.bitfield_width = Some(*bit_size);
             ty
         }),
@@ -181,6 +185,24 @@ mod tests {
                 assert_eq!(plan.is_unsigned, unsigned && width == 32);
                 assert_eq!(ty.promoted().promoted(), ty.promoted());
             }
+        }
+    }
+
+    #[test]
+    fn wide_bitfields_keep_the_declared_arithmetic_width() {
+        for bit_size in [33, 40, 48, 56, 63, 64] {
+            let field = TypeInfo::BitfieldType {
+                underlying_type: Box::new(int_type(
+                    "unsigned long long",
+                    8,
+                    crate::constants::DW_ATE_unsigned.0 as u16,
+                )),
+                bit_offset: 0,
+                bit_size,
+            };
+            let promoted = c_integer_comparison_type(&field).unwrap().promoted();
+            assert_eq!(promoted.size, 8);
+            assert!(promoted.is_unsigned);
         }
     }
 

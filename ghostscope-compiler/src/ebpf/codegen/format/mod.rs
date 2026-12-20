@@ -135,7 +135,7 @@ fn complex_format_static_payload_len(arg: &ComplexArg<'_>) -> Option<usize> {
         ComplexArgSource::Composite { .. } => {
             Some(arg.data_len.max(VARIABLE_READ_ERROR_PAYLOAD_LEN))
         }
-        ComplexArgSource::ComputedInt { byte_len, .. } => Some(*byte_len),
+        ComplexArgSource::ComputedInt { .. } => Some(arg.data_len),
         ComplexArgSource::MemDump { len, .. } => {
             Some(std::cmp::max(*len, VARIABLE_READ_ERROR_PAYLOAD_LEN))
         }
@@ -270,8 +270,18 @@ fn plan_complex_format_layout(
 }
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
-    /// Compile formatted print statement: collect all variable data and send as PrintComplexFormat instruction
-    pub(super) fn resolve_memory_format_address(
+    fn checked_format_address(
+        &mut self,
+        resolve: impl FnOnce(&mut Self) -> Result<RuntimeAddress<'ctx>>,
+    ) -> Result<RuntimeAddress<'ctx>> {
+        let (mut address, status) = self.capture_print_access(resolve)?;
+        if let Some(status) = status {
+            self.guard_print_address(&mut address, status)?;
+        }
+        Ok(address)
+    }
+
+    fn resolve_memory_format_address(
         &mut self,
         expr: &crate::script::ast::Expr,
     ) -> Result<RuntimeAddress<'ctx>> {
@@ -343,40 +353,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     }
                     // Force pointer address payload (u64) regardless of DWARF shape
                     let expr = &args[ai];
-                    if let Ok(address) = self.resolve_runtime_address_from_expr(expr) {
-                        complex_args.push(ComplexArg {
-                            var_name_index: self
-                                .trace_context
-                                .add_variable_name(self.expr_to_name(expr))?,
-                            type_index: self
-                                .add_synthesized_type_index_for_kind(TypeKind::Pointer)?,
-                            access_path: Vec::new(),
-                            data_len: 8,
-                            source: ComplexArgSource::ComputedAddress { address },
-                        });
-                        ai += 1;
-                        continue;
-                    }
-
-                    // Try compile to IntValue or PointerValue
-                    let val = self.compile_expr(expr)?;
-                    let iv = match val {
-                        BasicValueEnum::IntValue(iv) => iv,
-                        BasicValueEnum::PointerValue(pv) => self
-                            .builder
-                            .build_ptr_to_int(pv, self.context.i64_type(), "ptr_to_i64")
-                            .map_err(|e| CodeGenError::Builder(e.to_string()))?,
-                        _ => self
-                            .compile_dwarf_expression(expr)
-                            .and_then(|bv| match bv {
-                                BasicValueEnum::IntValue(iv) => Ok(iv),
-                                BasicValueEnum::PointerValue(pv) => self
-                                    .builder
-                                    .build_ptr_to_int(pv, self.context.i64_type(), "ptr_to_i64")
-                                    .map_err(|e| CodeGenError::Builder(e.to_string())),
-                                _ => Err(CodeGenError::TypeError("pointer expected".into())),
-                            })?,
-                    };
+                    let address =
+                        self.checked_format_address(|ctx| ctx.cast_source_pointer_value(expr))?;
                     complex_args.push(ComplexArg {
                         var_name_index: self
                             .trace_context
@@ -384,10 +362,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         type_index: self.add_synthesized_type_index_for_kind(TypeKind::Pointer)?,
                         access_path: Vec::new(),
                         data_len: 8,
-                        source: ComplexArgSource::ComputedInt {
-                            value: iv,
-                            byte_len: 8,
-                        },
+                        source: ComplexArgSource::ComputedAddress { address },
                     });
                     ai += 1;
                 }
@@ -405,7 +380,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             };
                             // Resolve value expr address
                             let expr = &args[ai];
-                            let addr_iv = self.resolve_memory_format_address(expr)?;
+                            let addr_iv = self.checked_format_address(|ctx| {
+                                ctx.resolve_memory_format_address(expr)
+                            })?;
                             complex_args.push(ComplexArg {
                                 var_name_index: self
                                     .trace_context
@@ -439,7 +416,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             }
                             // length argument
                             let len_expr = &args[ai];
-                            let len_val = self.compile_expr(len_expr)?;
+                            let (len_val, status) =
+                                self.capture_print_access(|ctx| ctx.compile_expr(len_expr))?;
                             let (len_iv, byte_len) = match len_val {
                                 BasicValueEnum::IntValue(iv) => (iv, 8usize),
                                 _ => {
@@ -458,13 +436,18 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                 data_len: byte_len,
                                 source: ComplexArgSource::ComputedInt {
                                     value: len_iv,
-                                    byte_len,
+                                    status,
                                 },
                             });
 
                             // value expression -> dynamic memdump with cap
                             let val_expr = &args[ai + 1];
-                            let addr_iv = self.resolve_memory_format_address(val_expr)?;
+                            let mut addr_iv = self.checked_format_address(|ctx| {
+                                ctx.resolve_memory_format_address(val_expr)
+                            })?;
+                            if let Some(status) = status {
+                                self.guard_print_address(&mut addr_iv, status)?;
+                            }
                             // Reserve up to configured per-arg cap for dynamic slices
                             let cap = self.compile_options.mem_dump_cap as usize;
                             complex_args.push(ComplexArg {
@@ -524,13 +507,15 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                 data_len: byte_len,
                                 source: ComplexArgSource::ComputedInt {
                                     value: len_iv,
-                                    byte_len,
+                                    status: None,
                                 },
                             });
 
                             // value
                             let val_expr = &args[ai];
-                            let addr_iv = self.resolve_memory_format_address(val_expr)?;
+                            let addr_iv = self.checked_format_address(|ctx| {
+                                ctx.resolve_memory_format_address(val_expr)
+                            })?;
                             let cap = self.compile_options.mem_dump_cap as usize;
                             complex_args.push(ComplexArg {
                                 var_name_index: self
@@ -2324,8 +2309,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     value,
                     reserved_len,
                 ),
-            ComplexArgSource::ComputedInt { value, byte_len } => {
-                self.emit_complex_format_computed_int(var_data_ptr, *value, *byte_len)
+            ComplexArgSource::ComputedInt { value, status } => {
+                if let Some(status) = status {
+                    self.builder
+                        .build_store(status_ptr, *status)
+                        .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+                }
+                self.emit_complex_format_computed_int(var_data_ptr, *value, arg.data_len)
             }
             ComplexArgSource::RuntimeRead {
                 address,

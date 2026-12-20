@@ -1,6 +1,6 @@
 use super::{DynamicLvalue, DynamicTypeInfo, IndexableElementInfo};
 use crate::ebpf::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
-use crate::script::{Expr, VarType};
+use crate::script::{BinaryOp, Expr, VarType};
 use ghostscope_dwarf::{TypeInfo as DwarfType, TypeProjectionLayout, VariableAccessSegment};
 use inkwell::values::{BasicValueEnum, IntValue};
 use inkwell::AddressSpace;
@@ -243,18 +243,74 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
     }
 
-    pub(super) fn cast_lvalue_address_and_type(
-        &mut self,
-        expr: &Expr,
-        target_type: &str,
-    ) -> Result<DynamicLvalue<'ctx>> {
+    pub(super) fn cast_type_info(&self, target_type: &str) -> Result<DynamicTypeInfo> {
         let target = self.resolve_cast_target(target_type)?;
         let module_path = self
             .current_compile_time_context
             .as_ref()
             .map(|context| PathBuf::from(&context.module_path));
 
-        let target_type_info = self.dynamic_type_info(target, module_path);
+        Ok(self.dynamic_type_info(target, module_path))
+    }
+
+    // A cast has no named DWARF root. Project its type without compiling the
+    // source address or evaluating any indices a second time.
+    pub(in crate::ebpf) fn cast_access_type(&self, expr: &Expr) -> Result<Option<DynamicTypeInfo>> {
+        let (base, segment) = match expr {
+            Expr::Cast { target_type, .. } => return self.cast_type_info(target_type).map(Some),
+            Expr::BinaryOp { left, op, right }
+                if matches!(op, BinaryOp::Add | BinaryOp::Subtract) =>
+            {
+                let pointer = |operand| -> Result<_> {
+                    Ok(self.cast_access_type(operand)?.filter(|info| {
+                        ghostscope_dwarf::is_pointer_or_array_type(&info.resolved_type.summary)
+                    }))
+                };
+                let left_type = pointer(left)?;
+                return if left_type.is_none() && matches!(op, BinaryOp::Add) {
+                    pointer(right)
+                } else {
+                    Ok(left_type)
+                };
+            }
+            Expr::PointerDeref(base) => (base, VariableAccessSegment::Dereference),
+            Expr::ArrayAccess(base, _) => (base, VariableAccessSegment::ArrayIndex(0)),
+            Expr::MemberAccess(base, member) if !member.call => (base, member.segment()),
+            Expr::TupleAccess(base, index) => (base, VariableAccessSegment::TupleIndex(*index)),
+            _ => return Ok(None),
+        };
+        let Some(mut info) = self.cast_access_type(base)? else {
+            return Ok(None);
+        };
+        let segment = if matches!(expr, Expr::MemberAccess(..) | Expr::TupleAccess(..)) {
+            let pointer = matches!(
+                ghostscope_dwarf::strip_type_aliases(&info.resolved_type.summary),
+                DwarfType::PointerType { .. }
+            );
+            if pointer {
+                info.resolved_type = self
+                    .project_dynamic_type(&info, &VariableAccessSegment::Dereference)?
+                    .resolved_type;
+            }
+            segment
+                .on_record(pointer)
+                .map_err(|error| CodeGenError::TypeError(error.to_string()))?
+        } else {
+            segment
+        };
+        let projection = self.project_dynamic_type(&info, &segment)?;
+        Ok(Some(self.dynamic_type_info(
+            projection.resolved_type,
+            info.type_module_path,
+        )))
+    }
+
+    pub(super) fn cast_lvalue_address_and_type(
+        &mut self,
+        expr: &Expr,
+        target_type: &str,
+    ) -> Result<DynamicLvalue<'ctx>> {
+        let target_type_info = self.cast_type_info(target_type)?;
 
         if matches!(
             ghostscope_dwarf::strip_type_aliases(&target_type_info.resolved_type.summary),
@@ -289,13 +345,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             return Ok(None);
         };
 
-        let target = self.resolve_cast_target(target_type)?;
-        let module_path = self
-            .current_compile_time_context
-            .as_ref()
-            .map(|context| PathBuf::from(&context.module_path));
-
-        let target_type_info = self.dynamic_type_info(target, module_path);
+        let target_type_info = self.cast_type_info(target_type)?;
         match ghostscope_dwarf::strip_type_aliases(&target_type_info.resolved_type.summary) {
             DwarfType::PointerType { .. } => {
                 let Some(element_info) = self.project_indexable_type(&target_type_info)? else {

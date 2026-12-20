@@ -1138,7 +1138,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         })
     }
 
-    fn update_any_fail_flag(
+    pub(super) fn update_any_fail_flag(
         &mut self,
         combined_fail: IntValue<'ctx>,
         name_suffix: &str,

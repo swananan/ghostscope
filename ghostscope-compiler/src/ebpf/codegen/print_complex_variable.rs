@@ -7,6 +7,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         type_index: u16,
         byte_len: usize,
         value: IntValue<'ctx>,
+        status: Option<IntValue<'ctx>>,
     ) -> Result<()> {
         // Build sizes
         let header_size = std::mem::size_of::<InstructionHeader>();
@@ -165,7 +166,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 CodeGenError::LLVMError(format!("Failed to store access_path_len: {e}"))
             })?;
 
-        // status (u8) = 0
+        // Keep any failed checked access attached to this result.
         let status_off = std::mem::offset_of!(PrintComplexVariableData, status) as u64;
         // SAFETY: status_off is generated from PrintComplexVariableData.
         let status_ptr = unsafe {
@@ -179,7 +180,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 .map_err(|e| CodeGenError::LLVMError(format!("Failed to get status GEP: {e}")))?
         };
         self.builder
-            .build_store(status_ptr, self.context.i8_type().const_zero())
+            .build_store(
+                status_ptr,
+                status.unwrap_or_else(|| self.context.i8_type().const_zero()),
+            )
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store status: {e}")))?;
 
         // data_len (u16)

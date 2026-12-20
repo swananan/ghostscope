@@ -129,8 +129,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             return Ok(true);
         }
 
-        if self.cast_index_base(expr)?.is_some() {
-            return Ok(true);
+        if let Expr::Cast { target_type, .. } = expr {
+            let info = self.cast_type_info(target_type)?;
+            return Ok(self.project_indexable_type(&info)?.is_some());
         }
 
         if self
