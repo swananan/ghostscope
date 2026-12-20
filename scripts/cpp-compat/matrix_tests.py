@@ -1,9 +1,11 @@
 """Exercise comparison failures without requiring BPF privileges."""
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from run import compare, run, script_for
 
@@ -59,6 +61,28 @@ class ReportTests(unittest.TestCase):
         row, = json.loads(self.args.report.read_text())
         self.assertFalse(row["ok"])
         self.assertIn("error", row)
+
+    def test_checkpoint_is_flushed_in_completion_order(self):
+        checkpoint = self.args.report.with_suffix(".partial.jsonl")
+        self.args.jobs = 2
+        self.manifest.write_text(json.dumps([self.row, dict(name="fast", build=1)]))
+
+        def slow_capture(*_):
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if checkpoint.exists() and checkpoint.read_bytes().endswith(b"\n"):
+                    break
+                time.sleep(0.01)
+            else:
+                self.fail("completed result was blocked by an earlier target")
+            self.assertEqual(json.loads(checkpoint.read_text())["name"], "fast")
+            raise RuntimeError("slow target failed")
+
+        with patch("run.capture", side_effect=slow_capture):
+            self.assertTrue(run(self.args))
+        self.assertFalse(checkpoint.exists())
+        rows = json.loads(self.args.report.read_text())
+        self.assertEqual([r["name"] for r in rows], ["missing-target", "fast"])
 
     def test_reject_report_as_manifest(self):
         self.row.update(ok=True, ready=True, exit=0, extra=[], checks={"GS0": {"status": "pass"}})

@@ -7,7 +7,8 @@ import signal
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -53,9 +54,15 @@ def compare(checks, stdout):
     return results, unexpected
 
 
-def wait_for(path, process, predicate, seconds):
+def read_since(path, offset):
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        return stream.read().decode()
+
+
+def wait_for(path, process, predicate, seconds, offset=0):
     until = time.monotonic() + seconds
-    while not predicate(path.read_text()):
+    while not predicate(read_since(path, offset)):
         if process.poll() is not None or time.monotonic() >= until:
             return False
         time.sleep(0.02)
@@ -72,10 +79,25 @@ def stop(proc):
             proc.wait()
 
 
-def capture(binary, ghostscope, only):
+def parse_oracle(text, only=None):
+    lines = text.splitlines()
+    if not lines or lines.pop() != "READY":
+        raise ValueError("fixture failed before READY")
+    checks = {}
+    for i, line in enumerate(lines):
+        probe, expr, value = line.split("\t")
+        if not only or only.search(probe + "/" + expr):
+            checks[f"GS{i}"] = (probe, expr, value)
+    if not checks:
+        raise ValueError("empty selection")
+    return checks
+
+
+@contextmanager
+def fixture(binary, only=None):
     with tempfile.TemporaryDirectory() as temp:
         cwd = Path(temp)
-        oracle, stdout, stderr = (cwd / f for f in ("oracle", "stdout", "stderr"))
+        oracle = cwd / "oracle"
         (cwd / "config.toml").write_text(
             "[ebpf]\nmem_dump_cap = 256\n[value_adapters]\nmax_sequence_elements = 4\n"
         )
@@ -84,35 +106,7 @@ def capture(binary, ghostscope, only):
         try:
             if not wait_for(oracle, target, lambda s: s.endswith("READY\n"), 10):
                 raise RuntimeError("fixture failed before READY")
-            checks = {}
-            for i, line in enumerate(oracle.read_text().splitlines()[:-1]):
-                probe, expr, value = line.split("\t")
-                if not only or only.search(probe + "/" + expr):
-                    checks[f"GS{i}"] = (probe, expr, value)
-            if not checks:
-                raise RuntimeError("empty selection")
-            script = script_for(checks)
-            (cwd / "trace.gs").write_text(script)
-            cmd = [ghostscope, "-p", str(target.pid), "--script-file", "trace.gs",
-                   "--script-output", "plain", "--no-status", "--no-log",
-                   "--emit-ready-marker", "READY", "--config", "config.toml"]
-            with stdout.open("w") as out, stderr.open("w") as err:
-                gs = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=err)
-            try:
-                ready = wait_for(stdout, gs, lambda s: "READY" in s.splitlines(), 60)
-                if ready:
-                    target.stdin.write(b"x")
-                    target.stdin.flush()
-                    if not wait_for(oracle, target, lambda s: s.endswith("DONE\n"), 5):
-                        raise RuntimeError("fixture failed during probes")
-                    # Some probes may have failed to compile. Drain the others
-                    # and classify every absent key after graceful shutdown.
-                    wait_for(stdout, gs, lambda s: s.count("GS") >= len(checks), 2)
-            finally:
-                stop(gs)
-            results, extra = compare(checks, stdout.read_text())
-            return dict(ready=ready, exit=gs.returncode, checks=results, extra=extra,
-                        script=script, stderr=stderr.read_text(), stdout=stdout.read_text())
+            yield cwd, target, parse_oracle(oracle.read_text(), only)
         finally:
             target.stdin.close()
             try:
@@ -123,9 +117,50 @@ def capture(binary, ghostscope, only):
                 raise RuntimeError(f"fixture exited with status {target.returncode}")
 
 
+@contextmanager
+def attached(cwd, target, ghostscope, script):
+    (cwd / "trace.gs").write_text(script)
+    cmd = [ghostscope, "-p", str(target.pid), "--script-file", "trace.gs",
+           "--script-output", "plain", "--no-status", "--no-log", "--debuginfod", "off",
+           "--emit-ready-marker", "READY", "--config", "config.toml"]
+    with (cwd / "stdout").open("w") as out, (cwd / "stderr").open("w") as err:
+        gs = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=err)
+    try:
+        ready = wait_for(cwd / "stdout", gs, lambda s: "READY" in s.splitlines(), 60)
+        yield gs, ready
+    finally:
+        stop(gs)
+
+
+def trigger(cwd, target):
+    oracle = cwd / "oracle"
+    offset = oracle.stat().st_size
+    target.stdin.write(b"x")
+    target.stdin.flush()
+    if not wait_for(oracle, target, lambda s: s == "DONE\n", 5, offset):
+        raise RuntimeError("fixture failed during probes")
+
+
+def capture(binary, ghostscope, only):
+    with fixture(binary, only) as (cwd, target, checks):
+        script = script_for(checks)
+        stdout = cwd / "stdout"
+        with attached(cwd, target, ghostscope, script) as (gs, ready):
+            if ready:
+                trigger(cwd, target)
+                # Some probes may have failed to compile. Drain the others
+                # and classify every absent key after graceful shutdown.
+                wait_for(stdout, gs, lambda s: s.count("GS") >= len(checks), 2)
+        output = stdout.read_text()
+        results, extra = compare(checks, output)
+        return dict(ready=ready, exit=gs.returncode, checks=results, extra=extra,
+                    script=script, stderr=(cwd / "stderr").read_text(), stdout=output)
+
+
 def markdown(rows):
     lines = [
-        "# GhostScope C++ compatibility",
+        "# GhostScope differential checks" if any("seed" in row for row in rows)
+        else "# GhostScope C++ compatibility",
         "",
         "| Build | Passed | Mismatch | Diagnostic | Missing | Duplicate | Result |",
         "|---|---:|---:|---:|---:|---:|---|",
@@ -185,8 +220,19 @@ def run(args):
         print(row["name"], dict(counts), row.get("error", ""), flush=True)
         return row
 
-    with ThreadPoolExecutor(args.jobs) as pool:
-        report = list(pool.map(process, rows))
+    args.report.parent.mkdir(parents=True, exist_ok=True)
+    # Flush each result immediately, even when an earlier target is stuck.
+    # Preserve manifest order in the final reports and isolated retries.
+    checkpoint = args.report.with_suffix(".partial.jsonl")
+    with checkpoint.open("w") as stream, ThreadPoolExecutor(args.jobs) as pool:
+        futures = [pool.submit(process, row) for row in rows]
+        for future in as_completed(futures):
+            stream.write(json.dumps(future.result()) + "\n")
+            stream.flush()
+        report = [future.result() for future in futures]
+    args.report.write_text(json.dumps(report, indent=2) + "\n")
+    args.report.with_suffix(".md").write_text(markdown(report))
+
     # Rerun a representative for each failure in isolation. Keep the original
     # result even when the isolated script succeeds (e.g. a sibling failed).
     reduced = set()
@@ -204,9 +250,10 @@ def run(args):
                 check["isolated"] = capture(build / row["name"], gs, single)
             except (RuntimeError, OSError, ValueError) as e:
                 check["isolated"] = {"error": str(e)}
-    args.report.parent.mkdir(parents=True, exist_ok=True)
-    args.report.write_text(json.dumps(report, indent=2) + "\n")
-    args.report.with_suffix(".md").write_text(markdown(report))
+    if reduced:
+        args.report.write_text(json.dumps(report, indent=2) + "\n")
+    checkpoint.unlink()
+    print(f"Report: {args.report}")
     return any(not row["ok"] for row in report)
 
 
