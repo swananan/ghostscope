@@ -58,6 +58,20 @@ sudo install -m 755 ghostscope /usr/local/bin/ghostscope
 ghostscope --version
 ```
 
+### 从本地源码安装
+
+按照[开发指南](development.md#前置要求)准备构建环境，安装 Python 3，然后在仓库根目录执行以下命令。
+
+```bash
+bash scripts/install.sh --from-source --profile debug
+"$HOME/.ghostscope/bin/ghostscope" --version
+```
+
+省略 `--profile debug` 可构建发布版。安装器从 Cargo 读取实际产物路径，支持自定义 `CARGO_TARGET_DIR`。
+如果之前用 sudo 构建过，导致当前用户无法写入构建目录，可在安装命令前加上
+`CARGO_TARGET_DIR="$HOME/.cache/ghostscope/target"`。构建失败时保留原有安装。
+如果直接运行 `ghostscope --version` 得到的版本与上面不同，请用 `command -v ghostscope` 检查实际执行路径。
+
 ## 安装后设置
 
 ### 1. 验证安装
