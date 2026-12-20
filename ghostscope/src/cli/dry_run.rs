@@ -71,10 +71,7 @@ pub fn print_dry_run_report(
     if !result.failed_targets.is_empty() {
         println!("\nFailed targets:");
         for failed in &result.failed_targets {
-            println!(
-                "  - {} at 0x{:x}: {}",
-                failed.target_name, failed.pc_address, failed.error_message
-            );
+            println!("  - {failed}");
         }
     }
 }

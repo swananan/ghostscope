@@ -54,10 +54,7 @@ pub fn compile_script_for_cli(
     if !compilation_result.failed_targets.is_empty() {
         warn!("Some targets failed to compile:");
         for failed in &compilation_result.failed_targets {
-            warn!(
-                "  {} at 0x{:x}: {}",
-                failed.target_name, failed.pc_address, failed.error_message
-            );
+            warn!("  {failed}");
         }
         // Partial success still produces a runnable script. These diagnostics
         // must remain visible when script mode disables logging and status UI.
@@ -68,10 +65,7 @@ pub fn compile_script_for_cli(
                 compilation_result.uprobe_configs.len()
             );
             for failed in &compilation_result.failed_targets {
-                eprintln!(
-                    "  {} at 0x{:x}: {}",
-                    failed.target_name, failed.pc_address, failed.error_message
-                );
+                eprintln!("  {failed}");
             }
         }
     }
@@ -191,13 +185,7 @@ fn handle_empty_cli_configs(session: &GhostSession, failed_targets: &[FailedTarg
     if !failed_targets.is_empty() {
         let mut details = String::new();
         for failed in failed_targets {
-            let _ = std::fmt::Write::write_fmt(
-                &mut details,
-                format_args!(
-                    "  - {} at 0x{:x}: {}\n",
-                    failed.target_name, failed.pc_address, failed.error_message
-                ),
-            );
+            let _ = std::fmt::Write::write_fmt(&mut details, format_args!("  - {failed}\n"));
         }
         let full = format!(
             "No uprobe configurations created because all {} target(s) failed to compile.\n\nFailed targets:\n{}\n\nTip: fix the reported compile-time errors above (e.g., avoid struct/union/array arithmetic; select a scalar field or use '&expr + <non-negative literal>' in an alias/address context).",

@@ -86,6 +86,16 @@ pub struct FailedTarget {
     pub error_message: String,
 }
 
+impl std::fmt::Display for FailedTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} at 0x{:x}: {}",
+            self.target_name, self.pc_address, self.error_message
+        )
+    }
+}
+
 fn statement_uses_backtrace(statement: &Statement) -> bool {
     match statement {
         Statement::Backtrace(_) => true,
@@ -288,11 +298,7 @@ impl<'a> AstCompiler<'a> {
 
         message.push_str("\n\nFailed targets:\n");
         for failed in &self.failed_targets {
-            let _ = writeln!(
-                message,
-                "  - {} at 0x{:x}: {}",
-                failed.target_name, failed.pc_address, failed.error_message
-            );
+            let _ = writeln!(message, "  - {failed}");
         }
         message.push_str("\nTip: fix the reported compile-time errors above.");
         message

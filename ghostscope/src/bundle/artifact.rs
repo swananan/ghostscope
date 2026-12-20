@@ -98,10 +98,15 @@ impl Bundle {
         value_adapter: ValueAdapterConfig,
         compilation: CompilationResult,
     ) -> Result<Self> {
-        ensure!(
-            compilation.failed_targets.is_empty(),
-            "prepare refuses a partially compiled script; fix all failed targets"
-        );
+        if !compilation.failed_targets.is_empty() {
+            use std::fmt::Write as _;
+            let mut message =
+                String::from("prepare refuses a partially compiled script. Failed targets:");
+            for failed in &compilation.failed_targets {
+                write!(message, "\n  - {failed}")?;
+            }
+            anyhow::bail!(message);
+        }
         ensure!(!compilation.uprobe_configs.is_empty(), "no probes compiled");
         let probes = compilation
             .uprobe_configs
