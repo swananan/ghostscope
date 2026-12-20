@@ -118,6 +118,12 @@ Manual dispatch accepts a different baseline ref and optional threshold
 enforcement. Reports and raw JSON are attached to each run for 90 days, and the
 Markdown comparison appears in the job summary.
 
+The same job compares [offline preparation](../differential/README.md#offline-benchmark)
+on generated GCC, G++ and Rust targets. It publishes paired samples in
+`prepare.json` and a summary in `prepare.md`. Manual threshold enforcement
+applies only to the runtime benchmark. Offline regressions always produce
+warnings, and failures to collect measurements fail the job.
+
 Hosted runners report regressions without failing solely on performance
 thresholds by default; measurement or workload failures still fail the job.
 Use repeated measurements on a controlled host before adopting strict gates.
