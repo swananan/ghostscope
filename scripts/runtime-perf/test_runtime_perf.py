@@ -103,6 +103,7 @@ class RuntimeMeasurementTests(unittest.TestCase):
             runs = [perf.run_once(target, None, "baseline", args, root) for _ in range(2)]
         self.assertEqual(runs[0]["target_sink"], runs[1]["target_sink"])
         self.assertGreater(runs[0]["target_elapsed_ns"], 0)
+        self.assertGreater(runs[0]["cpu_warmup_ns"], 0)
         self.assertGreater(runs[0]["target_peak_rss_kib"], 0)
         self.assertIsNone(runs[0]["missing_events"])
 

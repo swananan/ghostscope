@@ -196,10 +196,17 @@ def run_once(target_bin: Path, ghostscope_bin: Path | None, workload: str,
             sampler = MemorySampler(observer.pid)
             wait_until_ready(observer, output, args.ready_timeout)
             attach_ns = time.monotonic_ns() - started
+
+        target.stdin.write("w")
+        target.stdin.flush()
+        warmed = hot.read_line_with_timeout(target.stdout, args.ready_timeout, "warming target CPU")
+        match = re.fullmatch(r"WARMED (\d+)\n", warmed)
+        if not match:
+            raise hot.BenchmarkError(f"unexpected warmup result: {warmed!r}")
+        if sampler is not None:
             sampler.steady.set()
             sampler.sample()
 
-        # Unlike the original comparison fixture, this target has a second barrier.
         target.stdin.write("s")
         target.stdin.flush()
         result_line = hot.read_line_with_timeout(
@@ -245,6 +252,7 @@ def run_once(target_bin: Path, ghostscope_bin: Path | None, workload: str,
         received = len(output.seen) if output else None
         return {
             "target_elapsed_ns": result["elapsed_ns"],
+            "cpu_warmup_ns": int(match[1]),
             "target_sink": result["sink"],
             "attach_latency_ns": attach_ns,
             "target_peak_rss_kib": target_peak,
@@ -324,7 +332,7 @@ def markdown(results: dict) -> str:
         f"- Recorded repetitions: {config['repetitions']}; untimed warmups: {config['warmups']}",
         f"- Build-profile label: {config['build_profile']}; target CPU: {cpus['target']}; observer CPU: {cpus['observer']}",
         f"- CPU: {results['environment']['cpu_model']}; kernel: {results['environment']['kernel']}", "",
-        "Target time excludes attach, DWARF/LLVM preparation, output draining, and shutdown.",
+        "Target time excludes attach, DWARF/LLVM preparation, per-sample CPU warmup, output draining and shutdown.",
         "Slowdown is the median of ratios to the untraced target in the same repetition.",
         "Loss counts unique event IDs missing after bounded draining and shutdown (all delivery stages).",
         "Observer peak RSS includes preparation; steady RSS is sampled every 10 ms during target work.", "",
