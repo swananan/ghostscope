@@ -1,0 +1,130 @@
+name: Differential Regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'ghostscope/**'
+      - 'ghostscope-*/**'
+      - 'e2e-tests/tests/differential_execution.rs'
+      - 'scripts/differential/**'
+      - 'scripts/cpp-compat/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/differential-regression.yml'
+  schedule:
+    - cron: '17 18 * * *'
+    - cron: '47 20 * * 6'
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 'Fixed matrix, nightly expansion and soak, or weekly long soak'
+        type: choice
+        options: [fixed, nightly, weekly]
+        default: fixed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: differential-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  differential:
+    name: Generated variable reads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      SUITE: ${{ inputs.suite || (github.event.schedule == '47 20 * * 6' && 'weekly') || (github.event_name == 'schedule' && 'nightly') || 'fixed' }}
+      LLVM_SYS_221_PREFIX: /usr/lib/llvm-22
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install compilers and LLVM 22
+        run: |
+          echo "RESULTS=$RUNNER_TEMP/differential-results" >> "$GITHUB_ENV"
+          echo "BUILD=$RUNNER_TEMP/differential-build" >> "$GITHUB_ENV"
+          wget -q https://apt.llvm.org/llvm.sh -O "$RUNNER_TEMP/llvm.sh"
+          sudo bash "$RUNNER_TEMP/llvm.sh" 22
+          sudo apt-get install -y llvm-22-dev libpolly-22-dev build-essential clang-18 binutils
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+
+      - uses: dtolnay/rust-toolchain@1.98.0
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-differential-v1-${{ hashFiles('Cargo.lock') }}
+
+      - name: Check generators and comparison logic
+        run: |
+          mkdir -p "$RESULTS"
+          printf 'revision=%s\nsuite=%s\nrun_id=%s\n' "$GITHUB_SHA" "$SUITE" "$GITHUB_RUN_ID" > "$RESULTS/run.txt"
+          uname -a >> "$RESULTS/run.txt"
+          python3 -B scripts/differential/generator_tests.py
+          python3 -B scripts/cpp-compat/matrix_tests.py
+          python3 -B scripts/differential/ci_tests.py
+
+      - name: Build GhostScope once for all targets
+        id: cli
+        run: cargo build --locked -p ghostscope --all-features
+
+      - name: Generate and compile native targets
+        if: env.SUITE != 'weekly'
+        run: |
+          args=()
+          if [[ "$SUITE" == nightly ]]; then
+            args+=(--nightly-run "$GITHUB_RUN_ID")
+          fi
+          python3 -B scripts/differential/generate.py --out "$BUILD" "${args[@]}"
+
+      # The driver records compiler errors alongside the other results.
+      - name: Compare target values with live eBPF reads
+        if: ${{ !cancelled() && steps.cli.outcome == 'success' && env.SUITE != 'weekly' }}
+        timeout-minutes: 90
+        run: |
+          sudo python3 -B scripts/cpp-compat/run.py --build "$BUILD" \
+            --ghostscope "$PWD/target/debug/ghostscope" --report "$RESULTS/report.json"
+
+      - name: Check attachment lifetime and BPF release
+        if: ${{ !cancelled() && steps.cli.outcome == 'success' && env.SUITE != 'fixed' }}
+        timeout-minutes: 80
+        shell: bash
+        run: |
+          sudo apt-get install -y linux-tools-generic
+          # Use the packaged executable even when the runner's kernel has no matching wrapper.
+          bpftool=$(printf '%s\n' /usr/lib/linux-tools/*/bpftool | sort -V | tail -1)
+          test -x "$bpftool"
+          "$bpftool" version
+          args=(--seconds 300 --cycles 20)
+          if [[ "$SUITE" == weekly ]]; then
+            args=(--seconds 3600 --cycles 100)
+          fi
+          sudo env PATH="$(dirname "$bpftool"):$PATH" python3 -B scripts/differential/soak.py \
+            --ghostscope "$PWD/target/debug/ghostscope" --check-bpf "${args[@]}" \
+            2> >(tee "$RESULTS/soak-errors.log" >&2) | tee "$RESULTS/soak.jsonl"
+
+      - name: Summarize coverage and retain reproducers
+        if: always()
+        run: |
+          python3 -B scripts/differential/ci_report.py --suite "$SUITE" \
+            --build "$BUILD" --results "$RESULTS" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload sources, scripts, seeds, reports and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: differential-${{ env.SUITE }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/differential-results
+          retention-days: 30
+          if-no-files-found: warn

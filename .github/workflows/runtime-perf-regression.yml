@@ -14,6 +14,10 @@ on:
       - 'ghostscope-platform/**'
       - 'ghostscope-debuginfod/**'
       - 'scripts/runtime-perf/**'
+      - 'scripts/differential/**'
+      - 'scripts/cpp-compat/run.py'
+      - 'e2e-tests/tests/differential_execution.rs'
+      - 'rust-toolchain.toml'
       - 'scripts/compare/compare_hot_function_bench.py'
       - 'e2e-tests/tests/manual_runtime_performance_baseline.rs'
       - 'Cargo.toml'
@@ -84,7 +88,7 @@ jobs:
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 22
-          sudo apt-get install -y llvm-22-dev libpolly-22-dev
+          sudo apt-get install -y llvm-22-dev libpolly-22-dev build-essential time
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -122,6 +126,7 @@ jobs:
           CARGO_TARGET_DIR="$CARGO_TARGET_DIR/head" cargo test --release -p ghostscope-e2e-tests --all-features --test manual_runtime_performance_baseline --no-run
 
       - name: Record revisions
+        id: revisions
         working-directory: head
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
@@ -160,9 +165,24 @@ jobs:
             "$cargo_path" test --release -p ghostscope-e2e-tests --all-features \
             --test manual_runtime_performance_baseline manual_runtime_performance_baseline -- --nocapture
 
+      - name: Compare offline preparation time and peak RSS
+        if: ${{ !cancelled() && steps.revisions.outcome == 'success' }}
+        working-directory: head
+        run: |
+          python3 scripts/differential/generate.py --out "$RUNNER_TEMP/prepare-targets" \
+            --compilers gcc g++ rustc --opt 2 --dwarf 5 --seeds 1
+          python3 scripts/differential/prepare_bench.py --build "$RUNNER_TEMP/prepare-targets" \
+            --ghostscope "$CARGO_TARGET_DIR/head/release/ghostscope" \
+            --base-bin "$CARGO_TARGET_DIR/base/release/ghostscope" \
+            --report "$RUNTIME_PERF_RESULTS_DIR/prepare.json"
+
       - name: Publish job summary
         if: always()
         run: |
+          if [[ -f "$RUNTIME_PERF_RESULTS_DIR/prepare.md" ]]; then
+            cat "$RUNTIME_PERF_RESULTS_DIR/prepare.md" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [[ -f "$RUNTIME_PERF_RESULTS_DIR/runtime.md" ]]; then
             cat "$RUNTIME_PERF_RESULTS_DIR/runtime.md" >> "$GITHUB_STEP_SUMMARY"
           fi
