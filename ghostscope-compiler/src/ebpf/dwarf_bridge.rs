@@ -1509,7 +1509,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     ) -> Result<Option<(ghostscope_dwarf::TypeInfo, Option<ghostscope_dwarf::TypeId>)>> {
         let expanded = self.expand_dwarf_aliases(expr)?;
         let Some(access) = self.plan_access(&expanded)? else {
-            return Ok(None);
+            return Ok(self.cast_access_type(&expanded)?.map(|info| {
+                let ty = info.resolved_type;
+                (ty.summary, ty.identity.layout_dwarf_id())
+            }));
         };
         if self.variable_exists(&access.root) {
             return Ok(None);

@@ -526,7 +526,7 @@ trace api::Server::handle(const std::shared_ptr<api::Request>&) {
 | `string`, `string_view`, `vector`, `array`, `span`, `deque` | `size()`, `empty()`, `front()`, `back()`, `[i]`. Contiguous storage also supports `data()`, vectors support `capacity()` and strings support `length()`. |
 | `map`, `set`, `list`, `unordered_map`, `unordered_set` | Bounded display, `size()`, `empty()`. Hash iteration order is unspecified. |
 
-String `==` and `!=` compare lengths and then bytes, including embedded zeros. Either side may be a literal. Literals must fit `ebpf.compare_cap`. If equal runtime lengths exceed that limit, conditions and printed comparisons report `ExprError`. A displayed boolean accompanying that error is unreliable.
+String `==` and `!=` compare lengths and then bytes, including embedded zeros. Either side may be a literal. Literals must fit `ebpf.compare_cap`. If equal runtime lengths exceed that limit, conditions and printed comparisons report `ExprError`. The affected print argument shows `<address compute failed>` and other arguments retain their own results.
 
 For an engaged `optional<vector<T>>`, `opt->size()` performs the same checks as `(*opt).size()`. A valueless variant returns `size_t(-1)` from `index()`. For `array<T, 0>`, `data()` is null. A zero-length span preserves its supplied pointer.
 
@@ -835,10 +835,10 @@ trace log_activity {
 #### Comparisons (==, !=, <, <=, >, >=)
 
 - Supported: script int/bool with DWARF integer‑like scalars.
-- Semantics for ordered comparisons:
+- Integer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`)
   - Script integer values are signed `i64`. Booleans participate as `0` or `1`.
-  - GhostScope does not currently support explicit casts such as `(uint32_t)x` or `x as u32`.
-  - For DWARF-backed C integer-like scalars, ordered comparisons follow C-style integer promotions and usual arithmetic conversions before selecting a signed or unsigned comparison.
+  - Use `cast(expr, "TYPE")` for explicit conversions. C and Rust syntax such as `(uint32_t)x` and `x as u32` is unsupported.
+  - For DWARF-backed integer-like scalars, all six comparisons use C integer promotions and the usual arithmetic conversions. For example, `cast(-1, "int") == cast(-1, "unsigned int")` is true because both operands convert to `unsigned int`.
   - Narrow integer types such as `char`, `unsigned char`, `short`, and `unsigned short` are promoted before comparison. On the current supported C target model, that means `int8_t(-5) < uint8_t(250)` compares as signed `int` and evaluates true.
   - For mixed signed/unsigned values, GhostScope chooses the converted comparison width and signedness. For example, `int32_t(-1) > uint32_t(4000000000)` compares as `uint32_t`, while `uint32_t(4000000000) > -10000000000` compares against the script value as signed `i64`.
   - When the converted type is unsigned, both operands are converted to that width before applying the unsigned predicate. This preserves C behavior for cases such as `INT32_MIN < uint32_t(4000000000)`.

@@ -1,5 +1,5 @@
 //! Pure descriptor arithmetic shared by bounded capture and element access.
-use super::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
+use super::context::{CodeGenError, EbpfContext, PrintAccessStatus, Result, RuntimeAddress};
 use ghostscope_dwarf::MemoryAccessSize;
 fn error(e: inkwell::builder::BuilderError) -> CodeGenError {
     CodeGenError::Builder(e.to_string())
@@ -316,41 +316,75 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         }
     }
 
+    pub(super) fn record_print_access(
+        &mut self,
+        ready: IntValue<'ctx>,
+        failure: VariableStatus,
+    ) -> Result<()> {
+        if ready.get_zero_extended_constant() == Some(1) {
+            return Ok(());
+        }
+        let slot = match self.print_access_status {
+            PrintAccessStatus::Pending => {
+                let slot = self.get_or_create_flag_slot("_gs_print_access")?;
+                self.print_access_status = PrintAccessStatus::Capturing(slot);
+                slot
+            }
+            PrintAccessStatus::Capturing(slot) => slot,
+            PrintAccessStatus::Inactive => return Ok(()),
+        };
+        self.record_failed_access(slot, ready, failure)
+    }
+
+    fn record_failed_access(
+        &self,
+        slot: PointerValue<'ctx>,
+        ready: IntValue<'ctx>,
+        failure: VariableStatus,
+    ) -> Result<()> {
+        let b = &self.builder;
+        let byte = self.context.i8_type();
+        let old = b
+            .build_load(byte, slot, "range_prior_status")
+            .map_err(error)?
+            .into_int_value();
+        let clean = b
+            .build_int_compare(IntPredicate::EQ, old, byte.const_zero(), "range_clean")
+            .map_err(error)?;
+        let failed = b.build_not(ready, "range_failure").map_err(error)?;
+        let first = b
+            .build_and(clean, failed, "range_first_failure")
+            .map_err(error)?;
+        let next = b
+            .build_select(
+                first,
+                byte.const_int(failure as u64, false),
+                old,
+                "range_status",
+            )
+            .map_err(error)?;
+        b.build_store(slot, next).map_err(error)?;
+        Ok(())
+    }
+
     pub(super) fn checked_result(
         &mut self,
         value: IntValue<'ctx>,
         ready: IntValue<'ctx>,
         status: Option<PointerValue<'ctx>>,
     ) -> Result<RuntimeAddress<'ctx>> {
+        // A condition error produces an ExprError diagnostic. The print
+        // argument still needs its own status, even on that same path.
+        self.record_print_access(ready, VariableStatus::AccessError)?;
+        if let Some(slot) = status {
+            self.record_failed_access(slot, ready, VariableStatus::AccessError)?;
+        }
         let ty = self.context.i64_type();
         let b = &self.builder;
         let value = b
             .build_select(ready, value, ty.const_zero(), "range_checked_address")
             .map_err(error)?
             .into_int_value();
-        if let Some(slot) = status {
-            let byte = self.context.i8_type();
-            let old = b
-                .build_load(byte, slot, "range_prior_status")
-                .map_err(error)?
-                .into_int_value();
-            let clean = b
-                .build_int_compare(IntPredicate::EQ, old, byte.const_zero(), "range_clean")
-                .map_err(error)?;
-            let failed = b.build_not(ready, "range_failure").map_err(error)?;
-            let first = b
-                .build_and(clean, failed, "range_first_failure")
-                .map_err(error)?;
-            let next = b
-                .build_select(
-                    first,
-                    byte.const_int(VariableStatus::AccessError as u64, false),
-                    old,
-                    "range_status",
-                )
-                .map_err(error)?;
-            b.build_store(slot, next).map_err(error)?;
-        }
         Ok(RuntimeAddress {
             value,
             offsets_found: ready,

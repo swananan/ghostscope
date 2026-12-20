@@ -222,7 +222,12 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             _ => BinaryEmitKind::Eager,
         };
 
-        let operand_type = if shape.is_ordered {
+        // Equality also needs the converted operands, even though the result
+        // of every comparison is a boolean.
+        let operand_type = if shape.is_ordered
+            || (matches!(op, BinaryOp::Equal | BinaryOp::NotEqual)
+                && matches!(emit_kind, BinaryEmitKind::Eager))
+        {
             self.common_integer_type(left, right)
         } else {
             self.binary_integer_result_type(left, op, right)

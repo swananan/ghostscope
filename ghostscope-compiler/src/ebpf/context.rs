@@ -96,8 +96,7 @@ pub type Result<T> = std::result::Result<T, CodeGenError>;
 ///
 /// `value` is the address to use in generated eBPF code. `offsets_found` is an
 /// i1 guard that is false when a link-time address could not be rebased through
-/// `proc_module_offsets`. Runtime-derived addresses do not need that lookup, so
-/// their guard is always true.
+/// `proc_module_offsets` or a checked access used to compute the address failed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RuntimeAddress<'ctx> {
     pub value: IntValue<'ctx>,
@@ -127,6 +126,13 @@ impl<'ctx> RuntimeAddress<'ctx> {
     pub(crate) fn with_value(self, value: IntValue<'ctx>) -> Self {
         Self { value, ..self }
     }
+}
+
+/// Lazily collect failed bounds and engagement checks for one print argument.
+pub(super) enum PrintAccessStatus<'ctx> {
+    Inactive,
+    Pending,
+    Capturing(PointerValue<'ctx>),
 }
 
 /// eBPF LLVM code generation context
@@ -188,6 +194,7 @@ pub struct EbpfContext<'ctx, 'dw> {
 
     // === Control-flow expression error capture (soft abort) ===
     pub condition_context_active: bool,
+    pub(super) print_access_status: PrintAccessStatus<'ctx>,
     pub(crate) memory_read_error_capture:
         Option<super::helper_functions::MemoryReadErrorCapture<'ctx>>,
 
@@ -339,6 +346,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
             // Control-flow expression context
             condition_context_active: false,
+            print_access_status: PrintAccessStatus::Inactive,
             memory_read_error_capture: None,
 
             // Alias variables

@@ -54,6 +54,15 @@ inline void make_valueless() {
         // A failed construction leaves this libstdc++ variant valueless.
     }
 }
+struct WideBits {
+    unsigned long long u33 : 33;
+    unsigned long long u40 : 40;
+    unsigned long long u48 : 48;
+    unsigned long long u56 : 56;
+};
+WideBits bits{(1ULL << 33) - 1, 2, 3, 4};
+unsigned int shift = 9;
+unsigned long long shifted = bits.u33 << shift;
 std::vector<unsigned long long> wide{18446744073709551613ULL};
 std::vector<std::string> names{"alpha", "omega"};
 std::vector<std::shared_ptr<Request>> items{request, none};

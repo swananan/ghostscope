@@ -759,6 +759,133 @@ async fn test_cpp_split_string_views() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn test_cpp_integer_expressions_mixed_equality_and_shifts() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "EQ:{}:{}:{}:{}", (cast(0,"unsigned int") + cast(-1,"int")) == cast(-1,"int"),
+        cast(-1,"int") != (cast(0,"unsigned int") + cast(-1,"int")),
+        cast(-1,"unsigned int") == -1, cast(-1,"int") == cast(-1,"unsigned int");
+    print "SHIFT:{}:{}:{}:{}:{}", api::bits.u33 << api::shift, api::shifted,
+        api::bits.u40 << 9, api::bits.u48 << 17, api::bits.u56 << 9;
+}
+"#,
+        &[
+            "EQ:true:false:false:true",
+            "SHIFT:4398046510592:4398046510592:1024:393216:2048",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_integer_expressions_cast_access() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    let p = cast(api::wide.data(), "unsigned long long *");
+    let i = 0;
+    print "CAST:{}:{}:{}:{}", cast(api::wide.data(), "unsigned long long *")[0] >> 63,
+        (*p) > 99, p[i] / 3, cast(api::wide.data(), "long long *")[0] < 0;
+}
+trace ns1::nested_member_probe {
+    let i = 0;
+    print "OFFSET:{}", (*(cast(api::wide.data(), "unsigned long long *") + i)) >> 63;
+}
+"#,
+        &["CAST:1:true:6148914691236517204:true", "OFFSET:1"],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn test_cpp_integer_expressions_checked_access() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    let i = 2;
+    print "ACCESS:{}:{}:{}", api::wide[i] + 1, ns1::ids[0] + 1, api::wide[i] == 0;
+    print "GUARD:{}:{}", false && api::wide[i] == 0, true || api::wide[i] == 0;
+}
+trace ns1::nested_member_probe {
+    print "EMPTY:{}:{}:{}", ns1::empty_ids.front() + 1, ns1::empty_ids.back() == 0,
+        api::missing.value() + ns1::ids[0];
+    print api::missing.value() + 1;
+}
+"#,
+        &["ACCESS:<address compute failed> (u64*):11:<address compute failed> (bool*)",
+          "GUARD:false:true",
+          "EMPTY:<address compute failed> (i64*):<address compute failed> (bool*):<address compute failed> (i64*)",
+          "(api::missing.value()+1) = <address compute failed>"],
+    ).await
+}
+
+#[tokio::test]
+async fn test_cpp_integer_expressions_nested_access_status() -> anyhow::Result<()> {
+    init();
+    let target = spawn_cpp_complex_program().await?;
+    let script = r#"
+trace ns1::Foo::bar(int) {
+    print "INDEX:{}:{}:{}", ns1::ids[api::missing.value()], ns1::ids[0],
+        ns1::ids[api::missing.value()] + 1;
+}
+trace ns1::nested_member_probe {
+    print "CAST:{}:{}:{:p}", cast(api::wide[2] + 1, "unsigned long long"),
+        cast(api::wide[2] + 1, "unsigned long long *"),
+        cast(api::wide[2] + 1, "unsigned long long *");
+}
+"#;
+    let result = run_ghostscope_with_script_for_target(script, 6, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for (prefix, count) in [("INDEX:", 2), ("CAST:", 3)] {
+        let mut lines = stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with(prefix))
+            .peekable();
+        assert!(lines.peek().is_some(), "missing {prefix} in {stdout}");
+        for line in lines {
+            assert_eq!(
+                line.matches("<address compute failed>").count(),
+                count,
+                "{line}"
+            );
+            if prefix == "INDEX:" {
+                assert!(line.contains(":10:"), "{line}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_cpp_integer_expressions_access_with_diagnostic() -> anyhow::Result<()> {
+    check_cpp_objects(
+        r#"
+trace ns1::Foo::bar(int) {
+    print "LOGIC:{}:{}", (api::wide[2] == 0) || api::zeros == "z",
+        (api::wide[2] == 0) || false;
+    print "AFTER:{}", ns1::ids[0];
+}
+trace ns1::nested_member_probe {
+    print "BYTES:{:x.4}", &ns1::ids[api::missing.value()];
+    print "LENGTH:{:x.*}", api::missing.value() + 1, &ns1::ids[0];
+}
+"#,
+        &[
+            "BYTES:<address compute failed>",
+            "LENGTH:<address compute failed>",
+            "ExprError:",
+            "LOGIC:<address compute failed> (bool*):<address compute failed> (bool*)",
+            "AFTER:10",
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
 async fn test_cpp_unsigned_container_expressions() -> anyhow::Result<()> {
     init();
     let target = spawn_cpp_complex_program().await?;
@@ -951,7 +1078,7 @@ trace ns1::Foo::bar(int) {
     print "AFTER:{}",api::zeros.size();
 }
 "#,
-        &["ExprError", "AFTER:3"],
+        &["ExprError", "OVER:<address compute failed>", "AFTER:3"],
     )
     .await
 }

@@ -678,8 +678,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
         let expanded = self.expand_alias_variable_expr(expr)?;
 
-        if let Some((element_info, _base_address)) = self.cast_index_base(&expanded)? {
-            return Ok(Some(element_info));
+        if let Expr::Cast { target_type, .. } = &expanded {
+            return self.project_indexable_type(&self.cast_type_info(target_type)?);
         }
 
         if let Some(plan) = self.query_dwarf_for_complex_expr(&expanded)? {

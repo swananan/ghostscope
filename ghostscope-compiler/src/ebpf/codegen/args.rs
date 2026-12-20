@@ -682,7 +682,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                     data_len,
                                     source: ComplexArgSource::ComputedInt {
                                         value,
-                                        byte_len: data_len,
+                                        status: None,
                                     },
                                 });
                             }
@@ -708,7 +708,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                     data_len,
                                     source: ComplexArgSource::ComputedInt {
                                         value,
-                                        byte_len: data_len,
+                                        status: None,
                                     },
                                 });
                             }
@@ -729,7 +729,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         data_len,
                         source: ComplexArgSource::ComputedInt {
                             value,
-                            byte_len: data_len,
+                            status: None,
                         },
                     })
                 }
@@ -886,13 +886,17 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             ghostscope_dwarf::strip_type_aliases(&dwarf_type),
             ghostscope_dwarf::TypeInfo::PointerType { .. }
         ) {
-            let value = self.cast_source_pointer_value(source_expr)?.value;
+            let address = self.cast_source_pointer_value(source_expr)?;
+            self.record_print_access(address.offsets_found, address.unavailable_status)?;
             return Ok(ComplexArg {
                 var_name_index,
                 type_index,
                 access_path: Vec::new(),
                 data_len: 8,
-                source: ComplexArgSource::ComputedInt { value, byte_len: 8 },
+                source: ComplexArgSource::ComputedInt {
+                    value: address.value,
+                    status: None,
+                },
             });
         }
 
@@ -919,7 +923,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 type_index,
                 access_path: Vec::new(),
                 data_len: byte_len,
-                source: ComplexArgSource::ComputedInt { value, byte_len },
+                source: ComplexArgSource::ComputedInt {
+                    value,
+                    status: None,
+                },
             });
         }
 
@@ -943,16 +950,14 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Unified expression resolver: returns a ComplexArg carrying
     /// a consistent var_name_index/type_index/access_path/data_len/source
     /// with strict priority: script variables -> DWARF (locals/params/globals).
-    pub(super) fn resolve_expr_to_arg(
-        &mut self,
-        expr: &crate::script::ast::Expr,
-    ) -> Result<ComplexArg<'ctx>> {
+    fn resolve_arg_source(&mut self, expr: &crate::script::ast::Expr) -> Result<ComplexArg<'ctx>> {
         use crate::script::ast::Expr as E;
         match expr {
             // 0) Alias variables: resolve to address and render as pointer value
             E::Variable(name) if self.alias_variable_exists(name) => {
                 let aliased = self.get_alias_variable(name).expect("alias exists");
-                let addr_i64 = self.resolve_ptr_i64_from_expr(&aliased)?;
+                let address = self.resolve_runtime_address_from_expr(&aliased)?;
+                self.record_print_access(address.offsets_found, address.unavailable_status)?;
                 let var_name_index = self.trace_context.add_variable_name(name.clone())?;
                 Ok(ComplexArg {
                     var_name_index,
@@ -960,8 +965,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     access_path: Vec::new(),
                     data_len: 8,
                     source: ComplexArgSource::ComputedInt {
-                        value: addr_i64,
-                        byte_len: 8,
+                        value: address.value,
+                        status: None,
                     },
                 })
             }
@@ -1018,7 +1023,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             data_len: byte_len,
                             source: ComplexArgSource::ComputedInt {
                                 value: iv,
-                                byte_len,
+                                status: None,
                             },
                         })
                     }
@@ -1036,7 +1041,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             data_len: 8,
                             source: ComplexArgSource::ComputedInt {
                                 value: iv,
-                                byte_len: 8,
+                                status: None,
                             },
                         })
                     }
@@ -1291,6 +1296,99 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
     }
 
+    /// Keep checks from nested indices and casts scoped to the entire argument.
+    pub(super) fn resolve_expr_to_arg(
+        &mut self,
+        expr: &crate::script::Expr,
+    ) -> Result<ComplexArg<'ctx>> {
+        let (mut arg, access) = self.capture_print_access(|ctx| ctx.resolve_arg_source(expr))?;
+        let Some(status) = access else {
+            return Ok(arg);
+        };
+        use ComplexArgSource::*;
+        match &mut arg.source {
+            ComputedInt { status: result, .. } => *result = Some(status),
+            ComputedAddress { address }
+            | MemDump { address, .. }
+            | MemDumpDynamic { address, .. } => {
+                self.guard_print_address(address, status)?;
+            }
+            IndirectBytes { descriptor, .. }
+            | IndirectSequence { descriptor, .. }
+            | IndirectRingSequence { descriptor, .. }
+            | IndirectHashTable { descriptor, .. }
+            | IndirectBTree { descriptor, .. }
+            | ProjectedView { descriptor, .. }
+            | NestedValue { descriptor, .. } => self.guard_print_address(descriptor, status)?,
+            ImmediateBytes { .. }
+            | Composite { .. }
+            | SplitBytes { .. }
+            | AddressValue { .. }
+            | RuntimeRead { .. } => {}
+        }
+        Ok(arg)
+    }
+
+    pub(super) fn guard_print_address(
+        &self,
+        address: &mut RuntimeAddress<'ctx>,
+        status: IntValue<'ctx>,
+    ) -> Result<()> {
+        // An invalid subscript may have yielded a zero that happens to be in
+        // range. Suppress the read even when the final address looks valid.
+        let valid = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::EQ,
+                status,
+                self.context.i8_type().const_zero(),
+                "print_access_ok",
+            )
+            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+        address.offsets_found = self
+            .builder
+            .build_and(address.offsets_found, valid, "print_address_valid")
+            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+        address.unavailable_status = VariableStatus::AccessError;
+        Ok(())
+    }
+
+    pub(super) fn capture_print_access<T>(
+        &mut self,
+        compile: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<(T, Option<IntValue<'ctx>>)> {
+        use crate::ebpf::context::PrintAccessStatus;
+        let previous = std::mem::replace(&mut self.print_access_status, PrintAccessStatus::Pending);
+        let compiled = compile(self);
+        let capture = std::mem::replace(&mut self.print_access_status, previous);
+        let value = compiled?;
+        let PrintAccessStatus::Capturing(slot) = capture else {
+            return Ok((value, None));
+        };
+        // The slot starts at zero in the entry block, including when a short
+        // circuit skips the first check. Snapshot before compiling the next arg.
+        let zero = self.context.i8_type().const_zero();
+        let status = self
+            .builder
+            .build_load(self.context.i8_type(), slot, "print_access_status")
+            .map_err(|e| CodeGenError::Builder(e.to_string()))?
+            .into_int_value();
+        self.builder
+            .build_store(slot, zero)
+            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+        let failed = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                status,
+                zero,
+                "print_access_failed",
+            )
+            .map_err(|e| CodeGenError::Builder(e.to_string()))?;
+        self.update_any_fail_flag(failed, "print_access")?;
+        Ok((value, Some(status)))
+    }
+
     fn computed_integer_arg(&mut self, expr: &crate::script::Expr) -> Result<ComplexArg<'ctx>> {
         let BasicValueEnum::IntValue(value) = self.compile_expr(expr)? else {
             return Err(CodeGenError::TypeError(
@@ -1319,19 +1417,23 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             type_index: self.add_synthesized_type_index_for_kind(kind)?,
             access_path: Vec::new(),
             data_len: byte_len,
-            source: ComplexArgSource::ComputedInt { value, byte_len },
+            source: ComplexArgSource::ComputedInt {
+                value,
+                status: None,
+            },
         })
     }
 
     /// Emit a single PrintComplexVariable or a single-arg PrintComplexFormat depending on the arg source.
     pub(super) fn emit_print_from_arg(&mut self, arg: ComplexArg<'ctx>) -> Result<u16> {
         match arg.source {
-            ComplexArgSource::ComputedInt { value, byte_len } => {
+            ComplexArgSource::ComputedInt { value, status } => {
                 self.generate_print_complex_variable_computed(
                     arg.var_name_index,
                     arg.type_index,
-                    byte_len,
+                    arg.data_len,
                     value,
+                    status,
                 )?;
                 Ok(1)
             }
