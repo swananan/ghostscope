@@ -564,9 +564,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let NestedValueVariantConditionSource::Discriminant {
             offset,
             access_size,
-            signed,
-            ranges,
-            inverted,
+            ..
         } = condition
         else {
             return Ok(self.context.bool_type().const_int(1, false));
@@ -591,7 +589,78 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             &format!("nested_variant_{field_index}_discriminant"),
             ReadFailureScope::Event,
         )?;
-        let mut value = value.into_int_value();
+        let matched = self.match_discriminant(value.into_int_value(), condition, field_index)?;
+        let read_ok = self
+            .builder
+            .build_not(
+                failed,
+                &format!("nested_variant_{field_index}_discriminant_read_ok"),
+            )
+            .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
+        self.builder
+            .build_and(
+                matched,
+                read_ok,
+                &format!("nested_variant_{field_index}_active"),
+            )
+            .map_err(|error| CodeGenError::LLVMError(error.to_string()))
+    }
+
+    /// Use the same signedness, ranges and default-branch semantics for
+    /// expression guards and nested display. Read failures never match.
+    pub(in crate::ebpf) fn variant_access(
+        &mut self,
+        base: RuntimeAddress<'ctx>,
+        condition: &ghostscope_dwarf::ValueNestedVariantCondition,
+        require: bool,
+        status: Option<PointerValue<'ctx>>,
+    ) -> Result<RuntimeAddress<'ctx>> {
+        let Some(
+            source @ NestedValueVariantConditionSource::Discriminant {
+                offset,
+                access_size,
+                ..
+            },
+        ) = compile_nested_variant_condition(condition)
+        else {
+            return Err(CodeGenError::DwarfError(
+                "unsupported Rust discriminant".into(),
+            ));
+        };
+        let tag = self.metadata_read(base, offset, access_size, status)?;
+        let matched = self.match_discriminant(tag.value, &source, 0)?;
+        let error = |e: inkwell::builder::BuilderError| CodeGenError::LLVMError(e.to_string());
+        if require {
+            let valid = self
+                .builder
+                .build_and(tag.offsets_found, matched, "active_payload")
+                .map_err(error)?;
+            self.checked_result(base.value, valid, status)
+        } else {
+            let value = self
+                .builder
+                .build_int_z_extend(matched, self.context.i64_type(), "variant_matches")
+                .map_err(error)?;
+            self.checked_result(value, tag.offsets_found, status)
+        }
+    }
+
+    fn match_discriminant(
+        &self,
+        mut value: IntValue<'ctx>,
+        condition: &NestedValueVariantConditionSource,
+        field_index: usize,
+    ) -> Result<IntValue<'ctx>> {
+        let NestedValueVariantConditionSource::Discriminant {
+            access_size,
+            signed,
+            ranges,
+            inverted,
+            ..
+        } = condition
+        else {
+            return Ok(self.context.bool_type().const_int(1, false));
+        };
         if *signed && access_size.bytes() < std::mem::size_of::<u64>() {
             let shift = u64::try_from(
                 (std::mem::size_of::<u64>() - access_size.bytes())
@@ -689,20 +758,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 )
                 .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
         }
-        let read_ok = self
-            .builder
-            .build_not(
-                failed,
-                &format!("nested_variant_{field_index}_discriminant_read_ok"),
-            )
-            .map_err(|error| CodeGenError::LLVMError(error.to_string()))?;
-        self.builder
-            .build_and(
-                matched,
-                read_ok,
-                &format!("nested_variant_{field_index}_active"),
-            )
-            .map_err(|error| CodeGenError::LLVMError(error.to_string()))
+        Ok(matched)
     }
 
     #[allow(clippy::too_many_arguments)]

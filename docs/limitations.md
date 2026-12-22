@@ -103,9 +103,9 @@ scalar aggregate values. Missing fields display `<unavailable: optimized out>`
 without preventing access to other fields; missing padding is not a field value.
 Scalar arithmetic requires all requested bytes to be available.
 
-GhostScope can print split pointer-and-length strings such as C++
+GhostScope can print, compare and query the length of split strings such as C++
 `std::string_view` and Rust `&str` when the adapter identifies both fields
-and each occupies one complete, available eight-byte piece. The capture limit
+and each occupies one complete, available eight-byte piece. Rust slices with the same split layout support length queries and indexing. The capture limit
 applies to the string contents. A field spread over multiple pieces is
 unsupported. Other split semantic captures, SIMD/FP
 registers, `DW_OP_bit_piece`, bitfield extraction from aggregate values, and

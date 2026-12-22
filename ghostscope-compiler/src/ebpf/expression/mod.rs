@@ -39,6 +39,34 @@ struct IndexableElementInfo {
 }
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
+    /// Bindings store one extra NUL for display. Length-aware string
+    /// comparisons must keep every byte that was part of the literal.
+    fn script_string_bytes<'a>(&'a self, expr: &'a Expr) -> Option<&'a [u8]> {
+        match expr {
+            Expr::String(s) => Some(s.as_bytes()),
+            Expr::Variable(name)
+                if matches!(
+                    self.get_variable_type(name),
+                    Some(crate::script::VarType::String)
+                ) =>
+            {
+                let bytes = self.get_string_variable_bytes(name)?;
+                bytes.strip_suffix(&[0])
+            }
+            _ => None,
+        }
+    }
+
+    fn script_c_string(&self, expr: &Expr) -> Option<String> {
+        let bytes = self.script_string_bytes(expr)?;
+        let bytes = if matches!(expr, Expr::Variable(_)) {
+            bytes.split(|b| *b == 0).next()?
+        } else {
+            bytes
+        };
+        Some(String::from_utf8_lossy(bytes).into_owned())
+    }
+
     pub fn compile_expr(&mut self, expr: &Expr) -> Result<BasicValueEnum<'ctx>> {
         match expr {
             Expr::Int(value) => {
@@ -209,27 +237,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
                 BuiltinCallPlan::Strncmp => {
                     // Accept string on either side: string literal or script string variable
-                    fn extract_script_string(
-                        this: &mut EbpfContext<'_, '_>,
-                        e: &Expr,
-                    ) -> Option<String> {
-                        match e {
-                            Expr::String(s) => Some(s.clone()),
-                            Expr::Variable(name) => this
-                                .get_variable_type(name)
-                                .is_some_and(|t| matches!(t, crate::script::VarType::String))
-                                .then(|| {
-                                    this.get_string_variable_bytes(name).map(|b| {
-                                        let cut = b.iter().position(|&x| x == 0).unwrap_or(b.len());
-                                        String::from_utf8_lossy(&b[..cut]).to_string()
-                                    })
-                                })
-                                .flatten(),
-                            _ => None,
-                        }
-                    }
-                    let left_str = extract_script_string(self, &args[0]);
-                    let right_str = extract_script_string(self, &args[1]);
+                    let left_str = self.script_c_string(&args[0]);
+                    let right_str = self.script_c_string(&args[1]);
                     match (left_str, right_str) {
                         (Some(ls), Some(rs)) => {
                             let left_expr = Expr::String(ls);
@@ -243,28 +252,17 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     }
                 }
                 BuiltinCallPlan::StartsWith => {
-                    // Accept string on either side (literal or script string var)
-                    fn extract_script_string(
-                        this: &mut EbpfContext<'_, '_>,
-                        e: &Expr,
-                    ) -> Option<String> {
-                        match e {
-                            Expr::String(s) => Some(s.clone()),
-                            Expr::Variable(name) => this
-                                .get_variable_type(name)
-                                .is_some_and(|t| matches!(t, crate::script::VarType::String))
-                                .then(|| {
-                                    this.get_string_variable_bytes(name).map(|b| {
-                                        let cut = b.iter().position(|&x| x == 0).unwrap_or(b.len());
-                                        String::from_utf8_lossy(&b[..cut]).to_string()
-                                    })
-                                })
-                                .flatten(),
-                            _ => None,
-                        }
+                    if let Some(result) = self.object_starts_with(&args[0], &args[1])? {
+                        return Ok(result);
                     }
-                    let s0 = extract_script_string(self, &args[0]);
-                    let s1 = extract_script_string(self, &args[1]);
+                    if name == ".starts_with" {
+                        return Err(CodeGenError::TypeError(
+                            "starts_with() requires a verified string receiver".into(),
+                        ));
+                    }
+                    // Accept string on either side (literal or script string var)
+                    let s0 = self.script_c_string(&args[0]);
+                    let s1 = self.script_c_string(&args[1]);
                     match (s0, s1) {
                         (Some(a), Some(b)) => {
                             // both strings -> compile-time fold

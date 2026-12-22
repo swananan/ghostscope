@@ -128,7 +128,8 @@ value_component = @{ identifier ~ ("<" ~ (!">::" ~ (ASCII_ALPHANUMERIC | "_" | "
 // Complex variable access patterns
 postfix_access = { postfix_base ~ postfix_suffix+ }
 postfix_base = { cast_call | special_var | value_name | "(" ~ expr ~ ")" }
-postfix_suffix = { member_suffix | index_suffix }
+postfix_suffix = { prefix_test | member_suffix | index_suffix }
+prefix_test = { "." ~ "starts_with" ~ "(" ~ expr ~ ")" }
 member_suffix = { "." ~ tuple_index | member_op ~ identifier ~ ("::" ~ identifier)* ~ empty_call? }
 empty_call = { "(" ~ ")" }
 member_op = { "->" | "." }

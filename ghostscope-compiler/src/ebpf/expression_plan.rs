@@ -72,7 +72,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 }
                 Ok(BuiltinCallPlan::Strncmp)
             }
-            "starts_with" => {
+            "starts_with" | ".starts_with" => {
                 if args.len() != 2 {
                     return Err(CodeGenError::TypeError(
                         "starts_with expects 2 arguments".into(),

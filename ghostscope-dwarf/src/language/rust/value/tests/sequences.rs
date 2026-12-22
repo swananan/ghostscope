@@ -640,3 +640,34 @@ fn does_not_classify_user_vec_from_another_namespace() {
     assert_eq!(resolve_value_layout(&current, Some("app::Vec<i32>")), None);
     assert_eq!(resolve_value_layout(&current, None), None);
 }
+
+#[test]
+fn vec_capacity_requires_a_disjoint_unsigned_word() {
+    use super::super::sequences::vec_capacity;
+    let root = |cap| TypeInfo::StructType {
+        name: "Vec<i32>".into(),
+        size: 24,
+        members: vec![member(
+            "buf",
+            TypeInfo::StructType {
+                name: "RawVec".into(),
+                size: 16,
+                members: vec![cap],
+            },
+            0,
+        )],
+    };
+    let capacity = |ty, at| vec_capacity(&root(member("cap", ty, at)), 0, 16);
+    assert_eq!(capacity(unsigned_type("usize", 8), 8), Some(8));
+    for offset in [0, 4, 9, 16, 24] {
+        assert_eq!(capacity(unsigned_type("usize", 8), offset), None);
+    }
+    assert_eq!(capacity(signed_type("isize", 8), 8), None);
+    assert_eq!(capacity(unsigned_type("u32", 4), 8), None);
+    let wrapped = single_member_struct("Cap", "__0", unsigned_type("usize", 8));
+    let inner = single_member_struct("RawVecInner", "cap", wrapped);
+    assert_eq!(
+        vec_capacity(&root(member("inner", inner, 8)), 0, 16),
+        Some(8)
+    );
+}

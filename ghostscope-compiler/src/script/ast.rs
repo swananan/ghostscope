@@ -275,7 +275,7 @@ pub fn infer_type(expr: &Expr) -> Result<VarType, String> {
         Expr::Cast { .. } => Ok(VarType::Int),       // Cast type is resolved during codegen.
         Expr::SpecialVar(_) => Ok(VarType::Int),     // Special variables like $arg0, $retval etc.
         Expr::BuiltinCall { name, args: _ } => match name.as_str() {
-            "strncmp" | "starts_with" | "memcmp" => Ok(VarType::Bool),
+            "strncmp" | "starts_with" | ".starts_with" | "memcmp" => Ok(VarType::Bool),
             _ => Err(format!("Unknown builtin function: {name}")),
         },
         Expr::BinaryOp { left, op, right } => {

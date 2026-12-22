@@ -163,7 +163,7 @@ GhostScope's script syntax is source-language agnostic, but real-world support d
 | --- | --- | --- |
 | C | Best | This is the primary target. Plain locals, globals, x86_64 executable static thread-local variables, pointers, arrays, structs, enums, and C strings map most directly to the current DWARF readers and script operators. |
 | C++ | Partial | Select overloads by signature and use qualified names, non-virtual bases, scoped enums, references, `this` and `nullptr` comparisons. [Read-only libstdc++ operations](#read-only-c-operations) require a verified DWARF layout. |
-| Rust | Targeted | See [Rust value details](#rust-value-presentation). |
+| Rust | Targeted | See [read-only expressions](#read-only-rust-expressions) and [value presentation](#rust-value-presentation). |
 
 Practical guidance:
 - Prefer C targets when you need the highest success rate for complex DWARF expressions.
@@ -175,6 +175,48 @@ Practical guidance:
 - If name lookup is ambiguous, fall back to line- or address-based trace
   patterns.
 
+### Read-only Rust expressions
+
+Filter events by string contents, collection size or enum branch. Here
+`items` is a vector of records with an `id` field and `user` is an `Option<User>`.
+
+```ghostscope
+trace handle_request {
+    if request.method == "POST" && request.path.starts_with("/api/") {
+        if !request.items.is_empty() { print request.items[0].id; }
+        if request.user.is_some() { print request.user.unwrap().name; }
+    }
+}
+```
+
+| DWARF-verified type | Supported expressions |
+| --- | --- |
+| `String`, `&str`, `&mut str`, `Box<str>` | `len()`, `is_empty()`, `as_ptr()`, `==`, `!=`, `starts_with(prefix)` |
+| `Vec<T>`, slices | `len()`, `is_empty()`, `[i]`. Vectors with verified capacity metadata also support `capacity()`. |
+| `VecDeque<T>` with explicit length | `len()`, `is_empty()`, `capacity()`, `[i]`, `front()`, `back()` in logical order |
+| `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet` | `len()`, `is_empty()` |
+| `Option<T>`, `Result<T,E>` | `is_some()`, `is_none()` or `is_ok()`, `is_err()`. Use `unwrap()` for Some or Ok and `unwrap_err()` for Err. |
+| `Rc<T>`, `Arc<T>` | `strong_count()`, `weak_count()` and `*owner` for sized values |
+
+These expressions read memory without executing target code, moving values
+or triggering a panic. Queue access returns the element directly. Reading the
+front or back of an empty queue, an out-of-bounds element or an inactive
+payload reports an access error. Guard reads with short-circuit `&&`.
+Zero-sized elements can be counted but cannot be indexed. An active unit
+payload such as `Ok(())` prints as `()` when unwrapped.
+
+When DWARF identifies a Rust borrow, the same operations work through
+`&T` and `&mut T`. For example, `values[1]` on a borrowed vector checks
+the vector's length, including after `optional.unwrap()` returns a borrow.
+Native array and raw pointer indexing rules are unchanged.
+
+String equality and prefix tests accept script string variables as well as
+literals. Strings use byte lengths and preserve embedded NULs. Comparisons respect
+`ebpf.compare_cap` and never infer equality from a truncated prefix. Integer
+indexing of Rust strings is unsupported. Display limits do not restrict
+indexing within the logical length. Older head/tail queue layouts remain
+display-only.
+
 ### Rust Value Presentation
 
 For unavailable values, read failures, display fallbacks, and capture limits, see [value diagnostics](value-diagnostics.md), also available offline with `ghostscope --value-diagnostics-help`. CLI prints static display notes by default; TUI retains them in `info trace <id>`.
@@ -184,7 +226,7 @@ resolves an expression, the DWARF layer may select a bounded semantic read plan
 for its root type. If the concrete type identity or layout does not validate,
 GhostScope keeps the native DWARF presentation instead of guessing an ABI.
 
-GhostScope's own Rust 1.88 build toolchain does not constrain the rustc used to
+GhostScope's own Rust 1.98 build toolchain does not constrain the rustc used to
 build a traced target. CI compiles representative target binaries with the
 releases in the [compatibility matrix](../e2e-tests/rust-compat-toolchains.txt).
 That matrix records audited DWARF layouts rather than version gates: coverage is
@@ -242,8 +284,7 @@ Rust enum formatting follows the target DWARF rather than a rustc ABI table.
 For payload enums, GhostScope reads `DW_TAG_variant_part`, follows its
 `DW_AT_discr` member, and handles exact values, discriminant ranges, and default
 branches before recursively formatting the active inline payload. Fieldless
-enums use `DW_TAG_enumeration_type` and `DW_AT_enum_class`. The DSL does not yet
-provide Rust pattern matching or direct active-variant payload projection.
+enums use `DW_TAG_enumeration_type` and `DW_AT_enum_class`. The DSL supports checked access to `Option` and `Result` payloads. General Rust pattern matching remains unsupported.
 When an active payload contains a recognized semantic value, GhostScope
 captures it recursively; inactive payload branches are not read. This supports
 values such as `Option<String>` and `Result<Request, String>` while preserving
@@ -529,6 +570,9 @@ trace api::Server::handle(const std::shared_ptr<api::Request>&) {
 String `==` and `!=` compare lengths and then bytes, including embedded zeros. Either side may be a literal. Literals must fit `ebpf.compare_cap`. If equal runtime lengths exceed that limit, conditions and printed comparisons report `ExprError`. The affected print argument shows `<address compute failed>` and other arguments retain their own results.
 
 For an engaged `optional<vector<T>>`, `opt->size()` performs the same checks as `(*opt).size()`. A valueless variant returns `size_t(-1)` from `index()`. For `array<T, 0>`, `data()` is null. A zero-length span preserves its supplied pointer.
+
+Strings and string views also support `s.starts_with(prefix)`. Equality and
+prefix tests accept script string variables as well as literals.
 
 Printing a `std::variant` payload supports up to 32 alternatives. GhostScope checks the ordered template arguments in DWARF against the libstdc++ storage layout. If the type list is missing or the layout disagrees, GhostScope skips payload decoding. `index()` only requires a verified discriminator.
 

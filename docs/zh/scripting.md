@@ -138,7 +138,7 @@ GhostScope 的脚本语法本身与源语言无关，但实际效果取决于被
 | --- | --- | --- |
 | C | 最好 | 这是当前的主要优化目标。局部变量、全局变量、x86_64 可执行文件中的 static 线程局部变量、指针、数组、结构体、枚举和 C 字符串这类 C 风格布局，与现有 DWARF 读取和脚本运算最匹配。 |
 | C++ | 部分支持 | 支持按签名选择重载、非虚基类、限定名称、作用域枚举、引用、`this` 和 `nullptr` 比较。[libstdc++ 只读操作](#c-只读操作)要求 DWARF 能验证对象布局。 |
-| Rust | 定向支持 | 见 [Rust 值详情](#rust-值展示)。 |
+| Rust | 定向支持 | 支持[只读表达式](#rust-只读表达式)和[嵌套值展示](#rust-值展示)。 |
 
 实践建议：
 - 需要较高成功率的复杂 DWARF 表达式时，优先选择 C 目标。
@@ -149,6 +149,34 @@ GhostScope 的脚本语法本身与源语言无关，但实际效果取决于被
   它本身不能证明任何私有布局。
 - 若名字解析有歧义，优先退回到按源码行号或地址下探。
 
+### Rust 只读表达式
+
+探针可以按字符串、容器长度和枚举分支筛选事件。下面的例子假设 `items` 是由带 `id` 字段的记录组成的 `Vec`，`user` 的类型是 `Option<User>`。
+
+```ghostscope
+trace handle_request {
+    if request.method == "POST" && request.path.starts_with("/api/") {
+        if !request.items.is_empty() { print request.items[0].id; }
+        if request.user.is_some() { print request.user.unwrap().name; }
+    }
+}
+```
+
+| 经 DWARF 验证的类型 | 可用操作 |
+| --- | --- |
+| `String`、`&str`、`&mut str`、`Box<str>` | `len()`、`is_empty()`、`as_ptr()`、`==`、`!=`、`starts_with(prefix)` |
+| `Vec<T>`、切片 | `len()`、`is_empty()`、`[i]`。能验证容量字段的向量还支持 `capacity()`。 |
+| `VecDeque<T>`（显式长度布局） | `len()`、`is_empty()`、`capacity()`、`[i]`、`front()`、`back()`，按逻辑顺序访问 |
+| `HashMap`、`HashSet`、`BTreeMap`、`BTreeSet` | `len()`、`is_empty()` |
+| `Option<T>`、`Result<T,E>` | `is_some()`、`is_none()` 或 `is_ok()`、`is_err()`。用 `unwrap()` 读取 Some 或 Ok，用 `unwrap_err()` 读取 Err。 |
+| `Rc<T>`、`Arc<T>` | `strong_count()`、`weak_count()`，有固定大小的值可用 `*owner` 读取 |
+
+这些操作只读内存，不调用目标代码，也不会消费所有权或引发目标 panic。队列首尾操作直接返回元素。空队列取首尾、下标越界或读取未激活的分支会报告访问错误，可用 `&&` 短路保护。零大小元素可计数，不可下标读取。对 `Ok(())` 这样的已激活分支调用 `unwrap()` 可以打印出 `()`。
+
+当 DWARF 能识别 Rust 借用时，`&T` 和 `&mut T` 也支持上述操作。例如，`values` 为 `&Vec<i32>` 时，`values[1]` 会检查向量的长度，`optional.unwrap()` 返回的借用也适用。裸指针和原生数组仍沿用原有下标规则。
+
+字符串相等比较和前缀匹配都接受脚本字符串变量和字面量。字符串长度按字节计算，比较保留内嵌 NUL。比较受 `ebpf.compare_cap` 限制，超限不会只比较截断前缀。字符串不支持整数下标。容器展示被截断时，仍可显式访问逻辑长度内的元素。旧版仅记录头尾位置的 `VecDeque` 仍只支持展示。
+
 ### Rust 值展示
 
 值不可用、读取失败、展示降级和采集限制的提示见[值诊断](value-diagnostics.md)，也可用 `ghostscope --value-diagnostics-help` 离线查看。CLI 默认会输出静态展示提示；TUI 可用 `info trace <id>` 再次查看。
@@ -157,7 +185,7 @@ Rust 值支持不会给 DSL 增加 Rust 专用语法。DSL 解析表达式后，
 可以为根类型选择一个有界的语义读取计划。如果具体类型的身份或布局未通过
 验证，GhostScope 会保留原生 DWARF 展示，而不会猜测 Rust ABI。
 
-GhostScope 自身使用 Rust 1.88 构建，但这不会限制被追踪目标使用的 rustc
+GhostScope 自身使用 Rust 1.98 构建，但这不会限制被追踪目标使用的 rustc
 版本。CI 会使用[兼容性矩阵](../../e2e-tests/rust-compat-toolchains.txt)中的
 版本构建有代表性的目标二进制。该矩阵记录的是已审计的 DWARF 布局，而不是
 版本 gate：覆盖范围取决于具体 adapter，并非每个类型族都在每个列出的版本
@@ -205,8 +233,7 @@ Rust enum 的格式化依据目标程序的 DWARF，而不是 rustc ABI 表。�
 payload 的 enum，GhostScope 解析 `DW_TAG_variant_part`，跟随其
 `DW_AT_discr` 成员，并处理精确判别值、判别值范围和默认分支，随后递归
 格式化当前激活的内联 payload。无字段 enum 使用
-`DW_TAG_enumeration_type` 和 `DW_AT_enum_class`。DSL 目前还不提供 Rust
-模式匹配或直接投影当前 variant payload 的语法。当激活 payload 包含可识别
+`DW_TAG_enumeration_type` 和 `DW_AT_enum_class`。DSL 可读取经验证的 `Option` 和 `Result` 分支，尚不支持通用 Rust 模式匹配。当激活 payload 包含可识别
 的语义值时，GhostScope 会递归采集它；未激活的 payload 分支不会被读取。
 因此 `Option<String>` 和 `Result<Request, String>` 可以保留原有 tuple 或
 struct variant 格式，同时展示 payload 的语义值。
@@ -479,7 +506,7 @@ trace api::Server::handle(const std::shared_ptr<api::Request>&) {
 | `string`、`string_view`、`vector`、`array`、`span`、`deque` | `size()`、`empty()`、`front()`、`back()`、`[i]`。连续存储还支持 `data()`，向量支持 `capacity()`，字符串支持 `length()`。 |
 | `map`、`set`、`list`、`unordered_map`、`unordered_set` | 有界展示、`size()`、`empty()`。哈希容器的展示顺序不固定。 |
 
-字符串的 `==` 和 `!=` 先比较长度，再逐字节比较，保留内嵌的零字节。任一侧可以是字面量。字面量不能超过 `ebpf.compare_cap`。两个运行时字符串等长且超过限制时，条件求值和直接打印比较结果都会报告 `ExprError`。出错的打印参数显示 `<address compute failed>`，其余参数保留各自的结果。
+字符串和字符串视图还支持 `s.starts_with(prefix)`。相等比较和前缀匹配都接受脚本字符串变量和字面量。字符串的 `==` 和 `!=` 先比较长度，再逐字节比较，保留内嵌的零字节。任一侧可以是字面量。字面量不能超过 `ebpf.compare_cap`。两个运行时字符串等长且超过限制时，条件求值和直接打印比较结果都会报告 `ExprError`。出错的打印参数显示 `<address compute failed>`，其余参数保留各自的结果。
 
 对 `optional<vector<T>>`，`opt->size()` 和 `(*opt).size()` 执行相同的检查。无值的 `variant` 调用 `index()` 返回 `size_t(-1)`。`array<T, 0>` 的 `data()` 返回空指针，零长度的 span 保留传入的指针。
 

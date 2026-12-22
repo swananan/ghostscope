@@ -176,7 +176,7 @@ pub(super) fn build_variant_nested_plan(
     (!fields.is_empty()).then_some(ValueNestedPlan::Variant { fields })
 }
 
-fn nested_variant_condition(
+pub(super) fn nested_variant_condition(
     part: &crate::VariantPart,
     variant_index: usize,
 ) -> Option<ValueNestedVariantCondition> {

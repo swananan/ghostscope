@@ -18,19 +18,7 @@ pub enum HandleKind {
     Reference,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Extent {
-    Fixed(u64),
-    Count(u64),
-    End { end: u64, capacity: u64 },
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sequence {
-    pub data: u64,
-    pub inline: bool,
-    pub extent: Extent,
-    pub stride: u64,
-}
+use crate::{SequenceExtent as Extent, SequenceLayout as Sequence};
 #[derive(Debug)]
 pub enum Object {
     Handle {

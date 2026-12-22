@@ -1306,6 +1306,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 sp,
                 self.context.bool_type().const_int(1, false),
                 any_missing_offsets.unwrap_or_else(|| self.context.bool_type().const_zero()),
+                ghostscope_protocol::VariableStatus::OffsetsUnavailable,
                 "entry_value_default",
             )?;
         }

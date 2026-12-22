@@ -338,3 +338,20 @@ fn is_c_char_storage(storage: &TypeInfo) -> bool {
             )
     )
 }
+
+pub(in crate::language::rust) fn vec_capacity(
+    root: &TypeInfo,
+    data: u64,
+    length: u64,
+) -> Option<u64> {
+    [&["buf", "inner", "cap"][..], &["buf", "cap"]]
+        .into_iter()
+        .find_map(|fields| {
+            let path = unsigned_metadata_path(root, field_path(fields), 8)?;
+            let cap = resolve_member_path(root, &path)?.offset;
+            (cap.checked_add(8)? <= root.size()
+                && cap.abs_diff(data) >= 8
+                && cap.abs_diff(length) >= 8)
+                .then_some(cap)
+        })
+}

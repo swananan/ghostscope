@@ -1529,3 +1529,24 @@ fn cpp_observers_allow_chains_but_no_arguments() {
         );
     }
 }
+
+#[test]
+fn parse_string_prefix_method_preserves_receiver_and_argument_order() {
+    let program = parse(r#"trace foo { if rows[i].name.starts_with(prefix) {} }"#).unwrap();
+    let Statement::TracePoint { body, .. } = &program.statements[0] else {
+        panic!()
+    };
+    let Statement::If {
+        condition: Expr::BuiltinCall { name, args },
+        ..
+    } = &body[0]
+    else {
+        panic!()
+    };
+    assert_eq!(name, ".starts_with");
+    assert!(
+        matches!(args.as_slice(),[Expr::MemberAccess(base,selector),Expr::Variable(arg)]
+        if matches!(base.as_ref(),Expr::ArrayAccess(..)) && selector.field=="name" && arg=="prefix")
+    );
+    assert!(parse(r#"trace foo { if rows[i].name.starts_with("a","b") {} }"#).is_err());
+}

@@ -736,7 +736,13 @@ async fn test_cpp_split_string_views() -> anyhow::Result<()> {
 
     let target = spawn_cpp_complex_program().await?;
     let result = common::runner::GhostscopeRunner::new()
-        .with_script(r#"trace split_views { print "VIEWS:{}:{}:{}", text, empty, longer; }"#)
+        .with_script(r#"trace split_views {
+    let prefix = "a s";
+    let short_text = "abc";
+    if text.size() == 3 && empty.empty() && text[0] == 97 && longer != short_text && longer.starts_with(prefix) && longer.starts_with("a s") {
+        print "VIEWS:{}:{}:{}", text, empty, longer;
+    }
+}"#)
         .with_config_content("[ebpf]\nmem_dump_cap = 3\n")
         .attach_to(&target)
         .timeout_secs(5)
