@@ -842,6 +842,18 @@ impl LoadedObjfile {
         Ok(summary)
     }
 
+    pub(crate) fn rust_pointer_name(&self, current: TypeId) -> Result<Option<String>> {
+        let Some(loc) = normalize_type_loc(self.dwarf(), self, type_loc(current)?)? else {
+            return Ok(None);
+        };
+        let unit = loc.unit(self.dwarf())?;
+        let entry = unit.entry(loc.die_off)?;
+        if entry.tag() != gimli::DW_TAG_pointer_type {
+            return Ok(None);
+        }
+        Ok(resolve_name_with_origins(self.dwarf(), &unit, &entry)?)
+    }
+
     pub(crate) fn qualified_type_name(&self, current: TypeId) -> Result<Option<String>> {
         if let Some(loc) = self.cpp_normalized_type(current)? {
             return qualified_name_from_dwarf(self.dwarf(), loc, true);

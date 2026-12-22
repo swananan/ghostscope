@@ -1796,20 +1796,26 @@ async fn test_rust_split_str_parameter() -> anyhow::Result<()> {
     let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(&binary).await?;
     let addresses = analyzer.lookup_function_addresses("split_str");
     let pc = analyzer.resolve_pc(addresses.first().expect("missing split_str"))?;
-    let plan = analyzer
-        .plan_variable_by_name(&pc, "text")?
-        .expect("missing text");
-    assert!(
-        matches!(plan.location, ghostscope_dwarf::VariableLocation::Pieces(_)),
-        "{plan:?}"
-    );
+    for name in ["text", "values"] {
+        let plan = analyzer
+            .plan_variable_by_name(&pc, name)?
+            .expect("missing split argument");
+        assert!(
+            matches!(plan.location, ghostscope_dwarf::VariableLocation::Pieces(_)),
+            "{name}: {plan:?}"
+        );
+    }
     drop(analyzer);
 
     let target = common::targets::TargetLauncher::binary(&binary)
         .current_dir(dir.path())
         .spawn()
         .await?;
-    let script = r#"trace split_str { print "SPLIT:{}", text; }"#;
+    let script = r#"trace split_str {
+    if text.len() == 10 && !text.is_empty() && text != "left" && text.starts_with("left") {
+        print "SPLIT:{}:{}:{}", text,values.len(),values[1];
+    }
+}"#;
     let result = run_ghostscope_with_script_for_target(script, 5, &target).await;
     target.terminate().await?;
     let (code, stdout, stderr) = result?;
@@ -1821,7 +1827,7 @@ async fn test_rust_split_str_parameter() -> anyhow::Result<()> {
         .peekable();
     assert!(lines.peek().is_some(), "{stderr} {stdout}");
     for line in lines {
-        assert_eq!(line, r#"SPLIT:"left\0right""#);
+        assert_eq!(line, r#"SPLIT:"left\0right":3:-22"#);
     }
     Ok(())
 }
@@ -3575,6 +3581,165 @@ trace touch_globals {
     );
     for pair in vals.windows(2) {
         assert_eq!(pair[1] - pair[0], 1, "G_COUNTER should +1 per tick");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rust_readonly_expressions() -> anyhow::Result<()> {
+    init();
+    let target = spawn_rust_global_program().await?;
+    let script = r#"
+trace do_stuff {
+    let i = 1;
+    if G_VEC_UNIT.len() == 3 && G_VEC_I32.len() == 4 && G_VEC_I32.capacity() >= 4 && G_EMPTY_VEC.is_empty() {
+        print "SEQ:{}:{}:{}:{}", G_VEC_I32[i], G_SLICE_I32[1], G_VEC_AGGREGATE_RECORDS[i].count, G_VEC_VEC_I32[i][2];
+    }
+    print "RING:{}:{}:{}", G_VEC_DEQUE_STRING.front(), G_VEC_DEQUE_STRING[i], G_VEC_DEQUE_STRING.back();
+    print "BOUNDS:{}:{}:{}", G_EMPTY_VEC[0], G_SLICE_I32[3], G_VEC_I32[-1];
+}
+trace do_stuff {
+    if "hello from rust" == G_MESSAGE && G_OWNED_MESSAGE.starts_with("owned") && G_NUL_MESSAGE != "left" && G_MESSAGE != G_OWNED_MESSAGE && !G_MESSAGE.starts_with("hello from rust!") {
+        print "STR:{}:{}:{}", G_OWNED_MESSAGE.len(), G_VEC_STRING[1], G_SLICE_STRING[0];
+    }
+    if G_OPTION_STRING.is_some() && G_OPTION_STRING_NONE.is_none() {
+        print "OPT:{}:{}",G_OPTION_STRING.unwrap(),G_OPTION_VEC_STRING.unwrap()[1];
+    }
+    if G_OPTION_STRING_NONE.is_some() && G_OPTION_STRING_NONE.unwrap().len() > 0 {print "UNEXPECTED";}
+    print "MISSING:{}",G_OPTION_STRING_NONE.unwrap();
+}
+trace do_stuff {
+    if G_RESULT_RECORD_OK.is_ok() && G_RESULT_RECORD_ERR.is_err() {
+        print "RESULT:{}:{}",G_RESULT_RECORD_OK.unwrap().count,G_RESULT_RECORD_ERR.unwrap_err();
+    }
+    print "INACTIVE:{}",G_RESULT_RECORD_ERR.unwrap().count;
+}
+trace observe_rc_arc {
+    print "OWN:{}:{}:{}:{}",rc.strong_count(),arc.weak_count(),(*rc).0,(*arc).1;
+}
+trace observe_nested_owners {
+    print "DEREF:{}:{}",(*rc)[1],*arc;
+}
+trace observe_btree_collections {
+    if empty_set.is_empty() && empty_map.is_empty() { print "TREE:{}:{}",map.len(),set.len(); }
+}
+trace observe_hash_collections {
+    if empty_set.is_empty() && empty_map.is_empty() { print "HASH:{}:{}",map.len(),set.len(); }
+}
+"#;
+    let result = run_ghostscope_with_script_for_target(script, 12, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for expected in [
+        "SEQ:-20:-8:13:8",
+        r#"RING:"deque alpha":"deque beta":"deque gamma""#,
+        "BOUNDS:<address compute failed> (i32*):<address compute failed> (i32*):<address compute failed> (i32*)",
+        r#"STR:15:"nested rust":"slice alpha""#,
+        r#"OPT:"optional value":"option beta""#,
+        "MISSING:<address compute failed> (struct String*)",
+        r#"RESULT:31:"result error""#,
+        "INACTIVE:<address compute failed> (i32*)",
+        "OWN:3:1:-7:17",
+        r#"DEREF:5:"arc nested""#,
+        "HASH:2:2",
+        "TREE:2:2",
+    ] {
+        assert!(
+            stdout.lines().any(|s| s.trim() == expected),
+            "missing {expected}: {stderr} {stdout}"
+        );
+    }
+    assert!(
+        !stdout.contains("UNEXPECTED") && !stdout.contains("ExprError"),
+        "{stderr} {stdout}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rust_readonly_borrowed_and_unit_values() -> anyhow::Result<()> {
+    init();
+    let target = spawn_rust_global_program().await?;
+    let script = r#"
+trace observe_borrowed {
+    let i = 1;
+    if values.len() == 3 && other.len() == 1 && data.optional.unwrap().len() == 3 {
+        print "REF:{}:{}:{}:{}:{}:{}", values[1], values[i], other[0], data.optional.unwrap()[1], data.optional.unwrap()[i], raw[1].len();
+    }
+    print "BOUNDS:{}:{}", values[3], data.optional.unwrap()[3];
+}
+trace observe_borrowed {
+    let prefix = "bor";
+    let expected = "borrowed";
+    if text.starts_with(prefix) && starts_with(text, prefix) && text == expected && expected == text && text != prefix {
+        print "TEXT:{}", text.len();
+    }
+    print "UNIT:{}:{}:{}", data.some.unwrap(), data.ok.unwrap(), data.err.unwrap_err();
+    print "NONE:{}:{}", data.none.unwrap(), data.some.unwrap();
+}
+"#;
+    let result = run_ghostscope_with_script_for_target(script, 10, &target).await;
+    target.terminate().await?;
+    let (code, stdout, stderr) = result?;
+    assert_eq!(code, 0, "{stderr} {stdout}");
+    for expected in [
+        "REF:5:5:13:5:5:2",
+        "BOUNDS:<address compute failed> (i32*):<address compute failed> (i32*)",
+        "TEXT:8",
+        "UNIT:():():()",
+        "NONE:<address compute failed> (()*):()",
+    ] {
+        assert!(
+            stdout.lines().any(|s| s.trim() == expected),
+            "missing {expected}: {stderr} {stdout}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_rust_readonly_rejections() -> anyhow::Result<()> {
+    init();
+    let binary = FIXTURES.get_test_binary("rust_global_program")?;
+    let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(&binary).await?;
+    let options = ghostscope_compiler::CompileOptions {
+        binary_path_hint: Some(binary.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    for (expr, reason) in [
+        ("G_USER_VEC.len()", "unsupported read-only operation"),
+        (
+            "G_USER_STRING.starts_with(\"a\")",
+            "verified string receiver",
+        ),
+        ("G_MESSAGE[0]", "unsupported Rust read-only operation"),
+        ("G_VEC_I32.clear()", "unsupported Rust read-only operation"),
+        ("G_VEC_UNIT[0]", "zero-sized"),
+        (
+            "G_OPTION_STRING.unwrap_err()",
+            "unsupported Rust read-only operation",
+        ),
+        ("&G_VEC_I32.len()", "computed value"),
+    ] {
+        let script = format!("trace do_stuff {{ print {expr}; }}");
+        let diagnostic = match ghostscope_compiler::compile_script(
+            &script,
+            &analyzer,
+            None,
+            Some(1),
+            &options,
+        ) {
+            Err(err) => err.to_string(),
+            Ok(plan) => {
+                assert!(
+                    plan.uprobe_configs.is_empty(),
+                    "unexpected success for {expr}"
+                );
+                format!("{:?}", plan.failed_targets)
+            }
+        };
+        assert!(diagnostic.contains(reason), "{expr}: {diagnostic}");
     }
     Ok(())
 }

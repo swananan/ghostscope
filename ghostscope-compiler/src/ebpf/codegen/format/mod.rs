@@ -1054,6 +1054,14 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .build_store(cast_ptr, address.value)
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
 
+        self.emit_address_status(status_ptr, address)
+    }
+
+    fn emit_address_status(
+        &mut self,
+        status_ptr: PointerValue<'ctx>,
+        address: &RuntimeAddress<'ctx>,
+    ) -> Result<()> {
         let current_fn = self.current_function("compile computed address status")?;
         let ok_block = self
             .context
@@ -1099,6 +1107,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         len: usize,
         reserved_len: usize,
     ) -> Result<()> {
+        // A unit payload has no bytes, but an inactive branch still fails.
+        if len == 0 {
+            return self.emit_address_status(status_ptr, address);
+        }
         self.emit_complex_format_memdump_at(
             status_ptr,
             var_data_ptr,

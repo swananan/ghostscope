@@ -579,6 +579,75 @@ impl DwarfAnalyzer {
         Ok(report)
     }
 
+    /// rustc uses the pointer tag for both references and raw pointers.
+    /// Only the original pointer DIE can authorize implicit dereferencing.
+    pub fn rust_referent(&self, current: &ResolvedType) -> Result<Option<ResolvedType>> {
+        if current.origin.as_ref().map(|v| v.language) != Some(crate::SourceLanguage::Rust) {
+            return Ok(None);
+        }
+        if !matches!(
+            strip_type_aliases(&current.summary),
+            TypeInfo::PointerType { .. }
+        ) {
+            return Ok(None);
+        }
+        let Some(id) = current.identity.layout_dwarf_id() else {
+            return Ok(None);
+        };
+        let path = self
+            .module_path_for_id(id.module)
+            .ok_or_else(|| anyhow::anyhow!("missing Rust pointer module"))?;
+        let name = self.modules[path].rust_pointer_name(id)?.ok_or_else(|| {
+            anyhow::anyhow!("cannot distinguish a Rust reference from a raw pointer")
+        })?;
+        if !name.starts_with('&') {
+            return Ok(None);
+        }
+        let projection =
+            self.project_resolved_type(current, &VariableAccessSegment::Dereference, Some(path))?;
+        // The shallow pointer summary may contain only an UnknownType.
+        // Check the hydrated referent before changing the indexing rules.
+        Ok(matches!(
+            strip_type_aliases(&projection.resolved_type.summary),
+            TypeInfo::StructType { .. }
+                | TypeInfo::VariantType { .. }
+                | TypeInfo::PointerType { .. }
+        )
+        .then_some(projection.resolved_type))
+    }
+
+    /// Bind read-only operations using the same validated layouts as display.
+    /// Do not recursively plan nested captures for a single access step.
+    pub fn rust_object(
+        &self,
+        current: &ResolvedType,
+        path: Option<&Path>,
+    ) -> Result<Option<crate::RustObject>> {
+        if current.origin.as_ref().map(|v| v.language) != Some(crate::SourceLanguage::Rust) {
+            return Ok(None);
+        }
+        if matches!(
+            strip_type_aliases(&current.summary),
+            TypeInfo::VariantType { .. }
+        ) {
+            let Some(id) = current.identity.layout_dwarf_id() else {
+                return Ok(None);
+            };
+            let name = self.qualified_type_name(id)?;
+            return Ok(crate::language::rust::object::branches(
+                self,
+                current,
+                name.as_deref(),
+                path,
+            ));
+        }
+        let ShallowValueReadPlan::Applied(plan) = self.value_read_plan_shallow(current, path)?
+        else {
+            return Ok(None);
+        };
+        Ok(crate::language::rust::object::describe(*plan))
+    }
+
     fn value_read_plan_shallow(
         &self,
         current: &ResolvedType,

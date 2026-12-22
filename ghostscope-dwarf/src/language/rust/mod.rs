@@ -1,5 +1,6 @@
 mod access;
 mod composition;
+pub(crate) mod object;
 mod plan;
 mod value;
 mod variant;

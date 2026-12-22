@@ -112,7 +112,18 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         } else {
             None
         };
-        let mut address = if matches!(
+        // A split descriptor has no lvalue. Its two words are values, not
+        // adjacent user memory. Only the first step can consume these words.
+        let mut split_length = None;
+        let mut address = if let (
+            ghostscope_dwarf::VariableLocation::Pieces(_),
+            Some(BoundStep::Sequence { layout, .. }),
+        ) = (&bound.prefix.location, bound.steps.first())
+        {
+            let (data, length) = self.split_sequence(&bound.prefix, *layout, pc, status)?;
+            split_length = Some(length);
+            data
+        } else if matches!(
             bound
                 .prefix
                 .dwarf_type
@@ -162,7 +173,19 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         _ => None,
                     };
                     computed = !matches!(op, SequenceOp::Index(_) | SequenceOp::Last);
-                    address = self.sequence_access(address, layout, op, index, status)?;
+                    address = self.sequence_access(
+                        address,
+                        layout,
+                        op,
+                        index,
+                        status,
+                        split_length.take(),
+                    )?;
+                    continue;
+                }
+                BoundStep::Variant { condition, require } => {
+                    computed = !require;
+                    address = self.variant_access(address, &condition, require, status)?;
                     continue;
                 }
                 BoundStep::Inspect(op) => {

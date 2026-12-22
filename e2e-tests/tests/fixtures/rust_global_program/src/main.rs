@@ -355,6 +355,14 @@ pub static mut GLOBAL_ENUM: GlobalState = GlobalState::Idle;
 /// without relying on enum pretty printing.
 pub static mut GLOBAL_ENUM_BITS: i32 = 0;
 
+pub struct BorrowedValues<'a> {
+    pub optional: Option<&'a Vec<i32>>,
+    pub some: Option<()>,
+    pub none: Option<()>,
+    pub ok: Result<(), i32>,
+    pub err: Result<i32, ()>,
+}
+
 pub mod math {
     use std::{
         collections::{BTreeMap, BTreeSet, HashMap, HashSet},
@@ -490,6 +498,17 @@ pub mod math {
     pub fn observe_nested_owners(rc: Rc<Vec<i32>>, arc: Arc<String>) -> usize {
         std::hint::black_box((&rc, &arc));
         rc.len() + arc.len()
+    }
+
+    #[inline(never)]
+    pub fn observe_borrowed(
+        values: &Vec<i32>,
+        other: &mut Vec<i32>,
+        raw: *const Vec<i32>,
+        text: &String,
+        data: &crate::BorrowedValues<'_>,
+    ) {
+        std::hint::black_box((values, other, raw, text, data));
     }
 
     #[inline(never)]
@@ -960,6 +979,20 @@ fn main() {
             Rc::new(vec![3, 5, 8]),
             Arc::new(String::from("arc nested")),
         ) as i64;
+        let rows = [vec![3, 5, 8], vec![21, 34]];
+        math::observe_borrowed(
+            &rows[0],
+            &mut vec![13],
+            rows.as_ptr(),
+            &String::from("borrowed"),
+            &BorrowedValues {
+                optional: Some(&rows[0]),
+                some: Some(()),
+                none: None,
+                ok: Ok(()),
+                err: Err(()),
+            },
+        );
         std::hint::black_box((rc_peer, rc_weak, arc_peer, arc_weak));
         let user_rc = user_types::Rc { value: 37_i32 };
         let user_arc = user_types::Arc { value: 41_i32 };

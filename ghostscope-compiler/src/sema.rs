@@ -1,5 +1,6 @@
 //! Expression access planning independent of LLVM and target code generation.
 pub(crate) mod cpp;
+pub(crate) mod rust;
 
 use crate::script::{Expr, MemberOp, MemberSelector};
 use ghostscope_dwarf::{
@@ -149,6 +150,14 @@ pub(crate) struct Access {
     tail: Vec<Step>,
 }
 
+fn integer() -> ResolvedType {
+    ResolvedType::synthetic(TypeInfo::BaseType {
+        name: "size_t".into(),
+        size: 8,
+        encoding: ghostscope_dwarf::constants::DW_ATE_unsigned.0 as u16,
+    })
+}
+
 enum Step {
     Method(String),
     Index(Expr),
@@ -176,6 +185,10 @@ pub(crate) enum BoundStep {
         layout: ghostscope_dwarf::SequenceLayout,
         op: SequenceOp,
     },
+    Variant {
+        condition: Box<ghostscope_dwarf::ValueNestedVariantCondition>,
+        require: bool,
+    },
     RequirePresent(u64),
     RequirePointer(u64),
     Inspect(Inspection),
@@ -192,6 +205,11 @@ pub(crate) enum SequenceOp {
 pub(crate) enum Inspection {
     Pointer(u64),
     Flag(u64),
+    Count {
+        offset: u64,
+        subtract: u64,
+        empty: bool,
+    },
     VariantIndex {
         offset: u64,
         valueless: u8,
@@ -319,8 +337,13 @@ impl Access {
             ) {
                 continue;
             }
-            if !analyzer.is_cpp_scope(&analyzer.resolve_pc(address)?)? {
-                break;
+            // Tuple fields and -> only need dynamic binding for C++.
+            if !matches!(
+                segment,
+                VariableAccessSegment::ArrayIndex(_) | VariableAccessSegment::Dereference
+            ) && !analyzer.is_cpp_scope(&analyzer.resolve_pc(address)?)?
+            {
+                continue;
             }
             let base = Self {
                 root: self.root.clone(),
@@ -330,11 +353,21 @@ impl Access {
             let Some(plan) = base.bind_prefix(analyzer, address)? else {
                 break;
             };
-            if !matches!(
-                plan.dwarf_type.as_ref().map(strip_type_aliases),
-                Some(TypeInfo::StructType { .. })
-            ) {
-                continue;
+            match plan.dwarf_type.as_ref().map(strip_type_aliases) {
+                Some(TypeInfo::StructType { .. }) => {}
+                Some(TypeInfo::PointerType { .. })
+                    if matches!(segment, VariableAccessSegment::ArrayIndex(_)) =>
+                {
+                    // A literal subscript would otherwise be folded into
+                    // pointer arithmetic before the Rust adapter sees it.
+                    let Some(ty) = analyzer.resolved_type_for_plan(&plan)? else {
+                        continue;
+                    };
+                    if analyzer.rust_referent(&ty)?.is_none() {
+                        continue;
+                    }
+                }
+                _ => continue,
             }
             if !matches!(segment, VariableAccessSegment::ArrayIndex(_)) {
                 let Some(ty) = analyzer.resolved_type_for_plan(&plan)? else {
@@ -343,6 +376,10 @@ impl Access {
                 if analyzer
                     .cpp_object(&ty, plan.module_path.as_deref())?
                     .is_none()
+                    && !matches!(
+                        analyzer.rust_object(&ty, plan.module_path.as_deref())?,
+                        Some(ghostscope_dwarf::RustObject::Owner { .. })
+                    )
                 {
                     continue;
                 }
@@ -434,7 +471,7 @@ impl Access {
             Ok(ty)
         };
         for step in self.tail {
-            let pointer = matches!(
+            let mut pointer = matches!(
                 strip_type_aliases(&current.summary),
                 TypeInfo::PointerType { .. }
             );
@@ -451,6 +488,19 @@ impl Access {
             );
             if pointer && !steps.is_empty() && !pointer_value {
                 steps.push(BoundStep::LoadPointer(current.summary.clone()));
+            }
+            if pointer && matches!(step, Step::Method(_) | Step::Index(_)) {
+                // The prefix or LoadPointer above already supplies the
+                // first address. Each further reference needs another load.
+                let (target, depth) = rust::receiver(analyzer, current)?;
+                current = target;
+                for _ in 1..depth {
+                    steps.push(BoundStep::RequirePointer(0));
+                }
+                pointer = matches!(
+                    strip_type_aliases(&current.summary),
+                    TypeInfo::PointerType { .. }
+                );
             }
             if matches!(step, Step::Method(_)) && pointer {
                 return Err("method receiver does not match . or ->".into());
@@ -469,6 +519,28 @@ impl Access {
                                     }
                             )
                     ));
+            if matches!(
+                step,
+                Step::Method(_)
+                    | Step::Index(_)
+                    | Step::Project(VariableAccessSegment::Dereference)
+            ) && current
+                .origin
+                .as_ref()
+                .is_some_and(|o| o.language == ghostscope_dwarf::SourceLanguage::Rust)
+                && matches!(
+                    strip_type_aliases(&current.summary),
+                    TypeInfo::StructType { .. } | TypeInfo::VariantType { .. }
+                )
+            {
+                if let Some(object) = analyzer
+                    .rust_object(&current, prefix.module_path.as_deref())
+                    .map_err(|e| e.to_string())?
+                {
+                    current = rust::bind_object(object, step, &mut steps)?;
+                    continue;
+                }
+            }
             // Rust tuples also use .0 on a struct-shaped DWARF type.
             // Preserve native member projection outside C++ receivers.
             if needs_adapter

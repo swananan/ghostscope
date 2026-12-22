@@ -43,13 +43,7 @@ fn offset(p: &TypeProjection) -> Result<u64, String> {
         Err("missing field offset".into())
     }
 }
-fn integer() -> ResolvedType {
-    ResolvedType::synthetic(TypeInfo::BaseType {
-        name: "size_t".into(),
-        size: 8,
-        encoding: ghostscope_dwarf::constants::DW_ATE_unsigned.0 as u16,
-    })
-}
+use super::integer;
 /// Bind an operator on an already validated receiver. No target calls.
 pub(super) fn bind_object(
     object: CppObject,

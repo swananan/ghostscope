@@ -1,7 +1,7 @@
 mod collections;
 mod identity;
 mod layout;
-mod sequences;
+pub(super) mod sequences;
 mod wrappers;
 
 use crate::{strip_type_aliases, ResolvedType, SourceLanguage, TypeInfo};

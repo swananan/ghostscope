@@ -2,7 +2,33 @@
 
 mod adapter;
 pub(crate) mod cpp;
-mod rust;
+pub(crate) mod rust;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SequenceExtent {
+    Fixed(u64),
+    Count(u64),
+    Buffer {
+        length: u64,
+        capacity: u64,
+    },
+    Ring {
+        length: u64,
+        start: u64,
+        capacity: u64,
+    },
+    End {
+        end: u64,
+        capacity: u64,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SequenceLayout {
+    pub data: u64,
+    pub inline: bool,
+    pub extent: SequenceExtent,
+    pub stride: u64,
+}
 
 use crate::{semantics::PlanError, SourceLanguage, TypeOrigin, VariableAccessSegment};
 use std::path::Path;

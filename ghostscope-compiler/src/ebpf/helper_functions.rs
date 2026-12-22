@@ -1169,6 +1169,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         status_ptr: PointerValue<'ctx>,
         combined_fail: IntValue<'ctx>,
         not_found: IntValue<'ctx>,
+        unavailable_status: VariableStatus,
         name_suffix: &str,
     ) -> Result<()> {
         let cur_status = self
@@ -1195,7 +1196,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 not_found,
                 self.context
                     .i8_type()
-                    .const_int(VariableStatus::OffsetsUnavailable as u64, false)
+                    .const_int(unavailable_status as u64, false)
                     .into(),
                 self.context
                     .i8_type()
@@ -1317,7 +1318,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
 
         if let Some(status_ptr) = status_ptr {
-            self.store_variable_read_status(status_ptr, combined_fail, not_found, name_suffix)?;
+            self.store_variable_read_status(
+                status_ptr,
+                combined_fail,
+                not_found,
+                address.unavailable_status,
+                name_suffix,
+            )?;
         }
         self.update_any_fail_flag(combined_fail, name_suffix)?;
 

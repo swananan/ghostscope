@@ -94,6 +94,62 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         })
     }
 
+    pub(super) fn split_sequence(
+        &mut self,
+        plan: &ghostscope_dwarf::VariableReadPlan,
+        layout: ghostscope_dwarf::SequenceLayout,
+        pc: u64,
+        status: Option<PointerValue<'ctx>>,
+    ) -> Result<(RuntimeAddress<'ctx>, IntValue<'ctx>)> {
+        use ghostscope_dwarf::{SequenceExtent, VariableMaterialization};
+        let desc = self.variable_read_plan_to_materialization(plan.clone(), pc)?;
+        let (VariableMaterialization::Composite { pieces }, SequenceExtent::Count(length)) =
+            (&desc.materialization, layout.extent)
+        else {
+            return Err(CodeGenError::DwarfError(
+                "unsupported split sequence layout".into(),
+            ));
+        };
+        if layout.inline || length == layout.data {
+            return Err(CodeGenError::DwarfError("invalid split descriptor".into()));
+        }
+        let hint = Self::module_path_for_offsets(plan.module_path.as_deref())?;
+        let slot = if let Some(slot) = status {
+            slot
+        } else {
+            self.store_flag_value("_gs_split_meta", 0)?;
+            self.get_or_create_flag_slot("_gs_split_meta")?
+        };
+        let mut read = |offset| {
+            let piece = pieces
+                .iter()
+                .find(|p| p.byte_offset as u64 == offset && p.byte_size == 8)
+                .ok_or_else(|| {
+                    CodeGenError::DwarfError(format!(
+                        "missing complete descriptor word at offset {offset}"
+                    ))
+                })?;
+            self.load_piece_value(piece, &plan.name, Some(slot), hint.as_deref())
+        };
+        let start = read(layout.data)?;
+        let count = read(length)?;
+        let state = self
+            .builder
+            .build_load(self.context.i8_type(), slot, "descriptor_status")
+            .map_err(error)?
+            .into_int_value();
+        let ready = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                state,
+                self.context.i8_type().const_zero(),
+                "descriptor_ok",
+            )
+            .map_err(error)?;
+        Ok((self.checked_result(start, ready, status)?, count))
+    }
+
     pub(super) fn sequence_access(
         &mut self,
         base: RuntimeAddress<'ctx>,
@@ -101,12 +157,15 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         op: crate::sema::SequenceOp,
         index: Option<IntValue<'ctx>>,
         status: Option<PointerValue<'ctx>>,
+        split_length: Option<IntValue<'ctx>>,
     ) -> Result<RuntimeAddress<'ctx>> {
         use crate::sema::SequenceOp;
         use ghostscope_dwarf::SequenceExtent;
         let ty = self.context.i64_type();
         let k = |n| ty.const_int(n, false);
-        let start = if layout.inline {
+        let start = if split_length.is_some() {
+            base
+        } else if layout.inline {
             base.with_value(
                 self.builder
                     .build_int_add(base.value, k(layout.data), "inline_data")
@@ -117,6 +176,7 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         };
         let stride = k(layout.stride);
         let mut ready = start.offsets_found;
+        let mut ring = None;
         let (count, capacity) = match layout.extent {
             SequenceExtent::End { end, capacity } => {
                 let end = self.metadata_read(base, end, MemoryAccessSize::U64, status)?;
@@ -141,26 +201,55 @@ impl<'ctx> EbpfContext<'ctx, '_> {
                 )
             }
             extent => {
-                let count = match extent {
-                    SequenceExtent::Count(offset) => {
-                        let len =
-                            self.metadata_read(base, offset, MemoryAccessSize::U64, status)?;
-                        ready = self
-                            .builder
-                            .build_and(ready, len.offsets_found, "size_readable")
-                            .map_err(error)?;
-                        len.value
-                    }
-                    SequenceExtent::Fixed(n) => k(n),
-                    _ => unreachable!(),
+                let mut word = |offset| {
+                    let read = self.metadata_read(base, offset, MemoryAccessSize::U64, status)?;
+                    ready = self
+                        .builder
+                        .build_and(ready, read.offsets_found, "metadata_available")
+                        .map_err(error)?;
+                    Ok::<_, CodeGenError>(read.value)
                 };
+                let count = match extent {
+                    SequenceExtent::Count(offset) => match split_length {
+                        Some(length) => length,
+                        None => word(offset)?,
+                    },
+                    SequenceExtent::Buffer { length: offset, .. }
+                    | SequenceExtent::Ring { length: offset, .. } => word(offset)?,
+                    SequenceExtent::Fixed(n) => k(n),
+                    SequenceExtent::End { .. } => unreachable!(),
+                };
+                let capacity = match extent {
+                    SequenceExtent::Buffer { .. } | SequenceExtent::Ring { .. }
+                        if layout.stride == 0 =>
+                    {
+                        k(u64::MAX)
+                    }
+                    SequenceExtent::Buffer { capacity, .. } => word(capacity)?,
+                    SequenceExtent::Ring {
+                        start, capacity, ..
+                    } => {
+                        ring = Some(word(start)?);
+                        word(capacity)?
+                    }
+                    _ => count,
+                };
+                if layout.stride == 0 {
+                    let value = match op {
+                        SequenceOp::Len => count,
+                        SequenceOp::Empty => self.is_zero(count)?,
+                        SequenceOp::Capacity => capacity,
+                        _ => return Err(CodeGenError::TypeError("zero element stride".into())),
+                    };
+                    return self.checked_result(value, ready, status);
+                }
                 let b = &self.builder;
                 let room = b.build_not(start.value, "bytes_available").map_err(error)?;
                 let max = b
                     .build_int_unsigned_div(room, stride, "max_count")
                     .map_err(error)?;
                 let fits = b
-                    .build_int_compare(IntPredicate::ULE, count, max, "size_fits")
+                    .build_int_compare(IntPredicate::ULE, capacity, max, "size_fits")
                     .map_err(error)?;
                 let empty = b
                     .build_int_compare(IntPredicate::EQ, count, k(0), "sequence_empty")
@@ -169,10 +258,25 @@ impl<'ctx> EbpfContext<'ctx, '_> {
                     .build_int_compare(IntPredicate::NE, start.value, k(0), "sequence_allocated")
                     .map_err(error)?;
                 let valid = b.build_or(empty, allocated, "storage_ok").map_err(error)?;
-                for check in [fits, valid] {
+                let bounded = b
+                    .build_int_compare(IntPredicate::ULE, count, capacity, "length_within_capacity")
+                    .map_err(error)?;
+                if let Some(head) = ring {
+                    let inside = b
+                        .build_int_compare(IntPredicate::ULT, head, capacity, "valid_head")
+                        .map_err(error)?;
+                    let no_storage = b
+                        .build_int_compare(IntPredicate::EQ, head, k(0), "zero_head")
+                        .map_err(error)?;
+                    let head_ok = b
+                        .build_or(inside, no_storage, "head_in_ring")
+                        .map_err(error)?;
+                    ready = b.build_and(ready, head_ok, "ring_valid").map_err(error)?;
+                }
+                for check in [fits, valid, bounded] {
                     ready = b.build_and(ready, check, "span_valid").map_err(error)?
                 }
-                (count, count)
+                (count, capacity)
             }
         };
         let b = &self.builder;
@@ -187,6 +291,24 @@ impl<'ctx> EbpfContext<'ctx, '_> {
                     .build_int_compare(IntPredicate::ULT, index, count, "in_bounds")
                     .map_err(error)?;
                 ready = b.build_and(ready, within, "element_ok").map_err(error)?;
+                let index = if let Some(head) = ring {
+                    // Subtract before wrapping to avoid overflow in head + index.
+                    let until_end = b
+                        .build_int_sub(capacity, head, "before_wrap")
+                        .map_err(error)?;
+                    let wraps = b
+                        .build_int_compare(IntPredicate::UGE, index, until_end, "wraps")
+                        .map_err(error)?;
+                    let wrapped = b
+                        .build_int_sub(index, until_end, "wrapped")
+                        .map_err(error)?;
+                    let direct = b.build_int_add(head, index, "direct").map_err(error)?;
+                    b.build_select(wraps, wrapped, direct, "ring_index")
+                        .map_err(error)?
+                        .into_int_value()
+                } else {
+                    index
+                };
                 let delta = b
                     .build_int_mul(index, stride, "element_offset")
                     .map_err(error)?;
@@ -231,6 +353,28 @@ impl<'ctx> EbpfContext<'ctx, '_> {
             Inspection::Pointer(offset) => {
                 let pointer = self.metadata_read(base, offset, MemoryAccessSize::U64, status)?;
                 self.checked_result(pointer.value, pointer.offsets_found, status)
+            }
+            Inspection::Count {
+                offset,
+                subtract,
+                empty,
+            } => {
+                let read = self.metadata_read(base, offset, MemoryAccessSize::U64, status)?;
+                let implicit = ty.const_int(subtract, false);
+                let valid = self
+                    .builder
+                    .build_int_compare(IntPredicate::UGE, read.value, implicit, "valid_count")
+                    .map_err(error)?;
+                let ready = self
+                    .builder
+                    .build_and(read.offsets_found, valid, "read_count")
+                    .map_err(error)?;
+                let value = self
+                    .builder
+                    .build_int_sub(read.value, implicit, "public_count")
+                    .map_err(error)?;
+                let value = if empty { self.is_zero(value)? } else { value };
+                self.checked_result(value, ready, status)
             }
             Inspection::Flag(offset) => {
                 let read = self.metadata_read(base, offset, MemoryAccessSize::U8, status)?;

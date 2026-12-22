@@ -815,6 +815,16 @@ fn parse_postfix_access(pair: Pair<Rule>) -> Result<Expr> {
             .next()
             .ok_or(ParseError::InvalidExpression)?;
         match suffix_inner.as_rule() {
+            Rule::prefix_test => {
+                let prefix = suffix_inner
+                    .into_inner()
+                    .next()
+                    .ok_or(ParseError::InvalidExpression)?;
+                expr = Expr::BuiltinCall {
+                    name: ".starts_with".into(),
+                    args: vec![expr, parse_expr(prefix)?],
+                };
+            }
             Rule::member_suffix => {
                 let span = suffix_inner.as_span();
                 let mut parts = suffix_inner.into_inner();

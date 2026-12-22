@@ -848,7 +848,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             }
             let dwarf_type = lvalue.type_info.resolved_type.summary;
             let data_len = Self::compute_read_size_for_type(&dwarf_type);
-            if data_len == 0 {
+            if data_len == 0 && !is_known_zero_sized_type(&dwarf_type) {
                 return Err(CodeGenError::TypeSizeNotAvailable(self.expr_to_name(expr)));
             }
 
