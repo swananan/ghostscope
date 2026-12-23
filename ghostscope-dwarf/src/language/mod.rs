@@ -6,6 +6,8 @@ pub(crate) mod rust;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SequenceExtent {
+    /// Verified 64-bit libc++ short/long char string representation.
+    LibcxxString,
     Fixed(u64),
     Count(u64),
     Buffer {

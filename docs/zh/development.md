@@ -175,6 +175,12 @@ cargo build -p ghostscope -p dwarf-tool --all-features
 sudo cargo test -p ghostscope-e2e-tests --tests --all-features -- --nocapture
 ```
 
+宿主机上的 libc++ 测试会交叉使用 `-O0`、`-O2` 和 DWARF 4、5 编译同一个 C++20 程序。默认情况下，只有当 `clang++` 能找到 libc++ 18 或更新版本的头文件，并能用 libc++ 和 libc++abi 编译、链接一个简单的 C++20 程序时，才会运行测试。将 `GHOSTSCOPE_LIBCXX_CXX` 设为编译器名称或用冒号分隔的编译器路径列表后，会跳过环境探测，强制使用列表中的每个编译器执行测试。
+
+```bash
+sudo env GHOSTSCOPE_LIBCXX_CXX=clang++-22 cargo test -p ghostscope-e2e-tests --all-features --test libcxx_execution -- --nocapture
+```
+
 ### DWARF 性能基线
 
 DWARF 解析性能基线的完整说明单独放在

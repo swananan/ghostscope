@@ -132,25 +132,39 @@ pub(in crate::ebpf::codegen) fn split_byte_fields(
     pieces: &[ghostscope_dwarf::PlannedPiece],
     data: &ghostscope_dwarf::TypeProjection,
     length: &ghostscope_dwarf::TypeProjection,
-) -> Result<[ghostscope_dwarf::PlannedPiece; 2]> {
-    let field = |projection, role| {
+) -> Result<Option<[ghostscope_dwarf::PlannedPiece; 2]>> {
+    let word_offset = |projection, role| {
         let (offset, width) = metadata_member(projection, role)?;
-        pieces.iter().find(|piece| {
-            piece.byte_offset as u64 == offset && piece.byte_size == 8
-                && width == ghostscope_dwarf::MemoryAccessSize::U64
-                && !matches!(piece.source, ghostscope_dwarf::PlannedPieceSource::Unavailable)
-        }).cloned().ok_or_else(|| CodeGenError::DwarfError(format!(
-            "split byte descriptor requires one available 8-byte piece for {role} at offset {offset}"
-        )))
+        if width != ghostscope_dwarf::MemoryAccessSize::U64 {
+            return Err(CodeGenError::DwarfError(format!(
+                "split byte descriptor requires an 8-byte {role} field"
+            )));
+        }
+        Ok(offset)
     };
-    let data = field(data, "data")?;
-    let length = field(length, "length")?;
-    if data.byte_offset == length.byte_offset {
+    let data = word_offset(data, "data")?;
+    let length = word_offset(length, "length")?;
+    if data.abs_diff(length) < 8 {
         return Err(CodeGenError::DwarfError(
             "split byte descriptor fields overlap".into(),
         ));
     }
-    Ok([data, length])
+
+    // A valid descriptor may be only partly live at this PC. Let the caller
+    // display the raw pieces when either word cannot be loaded as a whole.
+    let word = |offset| {
+        pieces.iter().find(|piece| {
+            piece.byte_offset as u64 == offset
+                && piece.byte_size == 8
+                && !matches!(
+                    piece.source,
+                    ghostscope_dwarf::PlannedPieceSource::Unavailable
+                )
+        })
+    };
+    Ok(word(data)
+        .zip(word(length))
+        .map(|(data, length)| [data.clone(), length.clone()]))
 }
 
 pub(in crate::ebpf::codegen) fn metadata_member(

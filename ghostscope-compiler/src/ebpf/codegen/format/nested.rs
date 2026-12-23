@@ -83,6 +83,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     fields,
                     value.root_payload_len,
                 ),
+            NestedValueRootSource::LibcxxString { max_len } => self.emit_libcxx_string(
+                status_ptr,
+                payload_ptr,
+                descriptor,
+                value.root_payload_len,
+                *max_len,
+            ),
             NestedValueRootSource::IndirectBytes {
                 data_offset,
                 data_access_size,

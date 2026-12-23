@@ -1031,6 +1031,7 @@ fn value_capture_name(capture: &ValueCapturePlan) -> &'static str {
         ValueCapturePlan::InlineView { .. } => "inline-view",
         ValueCapturePlan::ProjectedView { .. } => "projected-view",
         ValueCapturePlan::IndirectBytes { .. } => "indirect-bytes",
+        ValueCapturePlan::LibcxxString { .. } => "libcxx-string",
         ValueCapturePlan::Traversal(_) => "bounded-traversal",
         ValueCapturePlan::PointerRange(_) => "pointer-range",
         ValueCapturePlan::IndirectSequence { .. } => "indirect-sequence",

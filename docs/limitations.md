@@ -44,8 +44,10 @@ Qualify ambiguous fields with a base name such as `p->Left::id`. Virtual base
 offsets and invoking methods or overloaded operators are unsupported.
 [libstdc++ values](scripting.md#libstdc-values) require verified 64-bit layouts.
 The [read-only operations](scripting.md#read-only-c-operations) interpret
-verified libstdc++ fields, including new-ABI strings. They exclude
-`vector<bool>`, libc++, arbitrary methods, associative lookup and weak-pointer
+verified libstdc++ fields, including new-ABI strings. [libc++ support](scripting.md#libc-values)
+covers `std::__1` strings with the default little-endian layout, string views,
+vectors, arrays and spans. Both libraries exclude `vector<bool>`,
+arbitrary methods, associative lookup and weak-pointer
 locking. Nested displays share a capture budget. Reads of changing objects
 may be inconsistent. Lookup does not expand `using` directives, instantiate
 templates or perform implicit conversions. References require a recoverable 64-bit

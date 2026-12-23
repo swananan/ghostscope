@@ -605,14 +605,21 @@ fn split_byte_fields_follow_the_layout_and_require_complete_metadata() {
     let mut pieces = [register(0, 5), register(8, 4)];
     assert_eq!(
         split_byte_fields(&pieces, &data, &length).unwrap(),
-        [register(8, 4), register(0, 5)]
+        Some([register(8, 4), register(0, 5)])
     );
-    assert_eq!(split_byte_fields(&pieces, &length, &data).unwrap(), pieces);
+    assert_eq!(
+        split_byte_fields(&pieces, &length, &data).unwrap(),
+        Some(pieces.clone())
+    );
     assert!(split_byte_fields(&pieces, &data, &data).is_err());
     assert!(split_byte_fields(&pieces, &data, &projection(4)).is_err());
     pieces[0].byte_size = 4;
-    assert!(split_byte_fields(&pieces, &data, &length).is_err());
+    assert!(split_byte_fields(&pieces, &data, &length)
+        .unwrap()
+        .is_none());
     pieces[0].byte_size = 8;
     pieces[1].source = PlannedPieceSource::Unavailable;
-    assert!(split_byte_fields(&pieces, &data, &length).is_err());
+    assert!(split_byte_fields(&pieces, &data, &length)
+        .unwrap()
+        .is_none());
 }

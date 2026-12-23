@@ -651,18 +651,20 @@ impl LoadedObjfile {
             let mut tree = unit.entries_tree(Some(loc.die_off))?;
             let root_entry = tree.root()?;
             let mut children = root_entry.children();
+            let is_union = record.tag() == gimli::DW_TAG_union_type;
             let mut edges = Vec::new();
             while let Some(child) = children.next()? {
                 let entry = child.entry();
-                if entry.tag() == gimli::DW_TAG_inheritance {
+                if wanted.is_none() && entry.tag() == gimli::DW_TAG_inheritance {
                     edges.push(entry.offset());
                 } else if wanted.is_some()
                     && entry.tag() == gimli::DW_TAG_member
                     && resolve_name_with_origins(dwarf, &unit, entry)?.is_none()
-                    && entry.attr(gimli::DW_AT_data_member_location).is_some()
+                    && (is_union || entry.attr(gimli::DW_AT_data_member_location).is_some())
+                    && entry.attr(gimli::DW_AT_declaration).is_none()
                     && entry.attr(gimli::DW_AT_bit_size).is_none()
                 {
-                    // An anonymous union injects its members into this scope.
+                    // Anonymous unions and structs inject members into this scope.
                     // Follow the physical subobject only for unqualified lookup.
                     edges.push(entry.offset());
                 } else if let Some(wanted) = wanted {
@@ -678,7 +680,7 @@ impl LoadedObjfile {
                             "'{field}' is not an instance data member"
                         );
                         anyhow::ensure!(
-                            record.tag() == gimli::DW_TAG_union_type
+                            is_union
                                 || entry.attr(gimli::DW_AT_data_bit_offset).is_some()
                                 || (entry.attr(gimli::DW_AT_data_member_location).is_some()
                                     && DetailedParser::static_data_member_offset(
@@ -703,7 +705,7 @@ impl LoadedObjfile {
                     }
                 }
             }
-            let mut bases = Vec::new();
+            let mut subobjects = Vec::new();
             for offset in edges {
                 let edge = unit.entry(offset)?;
                 anyhow::ensure!(
@@ -714,41 +716,49 @@ impl LoadedObjfile {
                         )),
                     "virtual base access is not supported for '{field}'"
                 );
-                let offset = edge
-                    .attr(gimli::DW_AT_data_member_location)
-                    .and_then(|_| {
-                        DetailedParser::static_data_member_offset(
-                            &edge,
-                            &unit,
-                            "C++ base projection",
-                        )
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("missing or dynamic C++ base offset for '{field}'")
-                    })?;
+                // GCC can omit a union member's implicit zero offset. Bases
+                // and ordinary struct members still need an explicit location.
+                let offset = match edge.attr(gimli::DW_AT_data_member_location) {
+                    None if is_union && edge.tag() == gimli::DW_TAG_member => Some(0),
+                    None => None,
+                    Some(_) => DetailedParser::static_data_member_offset(
+                        &edge,
+                        &unit,
+                        "C++ subobject projection",
+                    ),
+                }
+                .ok_or_else(|| {
+                    anyhow::anyhow!("missing or dynamic C++ base offset for '{field}'")
+                })?;
                 let base = resolve_type_definition_ref_with_origins(dwarf, &edge, &unit)?
                     .ok_or_else(|| anyhow::anyhow!("missing C++ base type"))?;
                 let base = normalize_type_loc(dwarf, self, base.in_context(loc.semantic_cu()))?
                     .ok_or_else(|| anyhow::anyhow!("incomplete C++ base type"))?;
                 let base_unit = base.unit(dwarf)?;
                 let name = if edge.tag() == gimli::DW_TAG_member {
-                    if base_unit.entry(base.die_off)?.tag() != gimli::DW_TAG_union_type {
-                        continue;
+                    let record = base_unit.entry(base.die_off)?;
+                    match record.tag() {
+                        gimli::DW_TAG_union_type => Some("<anonymous union>".to_string()),
+                        gimli::DW_TAG_structure_type
+                            if resolve_name_with_origins(dwarf, &base_unit, &record)?.is_none() =>
+                        {
+                            Some("<anonymous struct>".to_string())
+                        }
+                        _ => continue,
                     }
-                    Some("<anonymous union>".to_string())
                 } else if qualifier.len() > 1 {
                     qualified_type_name_from_dwarf(dwarf, base)?
                 } else {
                     resolve_name_with_origins(dwarf, &base_unit, &base_unit.entry(base.die_off)?)?
                 }
                 .ok_or_else(|| anyhow::anyhow!("unnamed C++ base class"))?;
-                bases.push(Base {
+                subobjects.push(Base {
                     ty: base.type_id(root.module),
                     name,
                     offset,
                 });
             }
-            Ok(Children::Bases(bases))
+            Ok(Children::Subobjects(subobjects))
         })?;
         // Use the selected member DIE, even when a derived declaration
         // hides its name in the flattened presentation summary.

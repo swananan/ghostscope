@@ -1,4 +1,4 @@
-//! Physical libstdc++ layouts. All exposed offsets are relative to the
+//! Physical C++ standard library layouts. All exposed offsets are relative to the
 //! descriptor, except the strong count which belongs to its control block.
 use super::value::{self, Layout};
 use crate::language::ValueAdapterContext;
@@ -118,7 +118,12 @@ pub(crate) fn describe(
         | Layout::HashSet
         | Layout::Deque
         | Layout::List => super::containers::recognize(ctx, root, path, layout),
-        Layout::Vector | Layout::String | Layout::View => {
+        Layout::Vector
+        | Layout::String
+        | Layout::View
+        | Layout::LibcxxString
+        | Layout::LibcxxView
+        | Layout::LibcxxVector => {
             let plan = value::build(ctx, root, path, layout)?;
             let (descriptor, ptr, bytes) = match plan.capture {
                 ValueCapturePlan::PointerRange(r) => (
@@ -131,8 +136,18 @@ pub(crate) fn describe(
                             capacity: r.capacity,
                         },
                     },
-                    field(&["_M_impl", "_M_start"])?,
+                    field(layout.vector_start())?,
                     false,
+                ),
+                ValueCapturePlan::LibcxxString { data } => (
+                    Sequence {
+                        data: offset(&data)?,
+                        inline: false,
+                        stride: 1,
+                        extent: Extent::LibcxxString,
+                    },
+                    data,
+                    true,
                 ),
                 ValueCapturePlan::IndirectBytes { data, length, .. } => (
                     Sequence {
@@ -237,16 +252,20 @@ pub(crate) fn describe(
                 },
             )
         }
-        Layout::Array | Layout::Span => {
+        Layout::Array | Layout::Span | Layout::LibcxxArray | Layout::LibcxxSpan => {
             let element = parameter(0)?;
             let stride = element.summary.size();
             if stride == 0 {
                 return None;
             }
-            if layout == Layout::Array {
-                let storage = field(&["_M_elems"])?;
+            if matches!(layout, Layout::Array | Layout::LibcxxArray) {
+                let storage = field(&[if layout == Layout::LibcxxArray {
+                    "__elems_"
+                } else {
+                    "_M_elems"
+                }])?;
                 let count = ctx.first_template_value(id).ok()??;
-                // libstdc++ uses an empty storage class for array<T,0>.
+                // Zero-length arrays use implementation-specific placeholder storage.
                 if count == 0 {
                     return sequence(
                         Sequence {
@@ -290,11 +309,13 @@ pub(crate) fn describe(
                     false,
                 );
             }
-            let ptr = field(&["_M_ptr"])?;
+            let (ptr_field, count_field) = layout.span_fields();
+            let ptr = field(ptr_field)?;
             matches_type(ctx, &check_pointer(ctx, &ptr, path)?, &element)?;
-            let extent = if let Some(count) = field(&["_M_extent", "_M_extent_value"]) {
-                if count.resolved_type.summary.size() != 8
-                    || !crate::c_integer_comparison_type(&count.resolved_type.summary)?.is_unsigned
+            let extent = if let Some(count) = field(count_field) {
+                if (layout == Layout::LibcxxSpan && ctx.first_template_value(id).ok()?? != u64::MAX)
+                    || !value::is_length_word(&count)
+                    || offset(&ptr)?.abs_diff(offset(&count)?) < 8
                 {
                     return None;
                 }
@@ -530,8 +551,9 @@ pub(crate) fn build(
                 *element,
             )),
             Extent::Count(_) => {
-                let data = project(ctx, root, path, &["_M_ptr"])?;
-                let length = project(ctx, root, path, &["_M_extent", "_M_extent_value"])?;
+                let (ptr_field, count_field) = layout.span_fields();
+                let data = project(ctx, root, path, ptr_field)?;
+                let length = project(ctx, root, path, count_field)?;
                 let mut plan = ValueReadPlan::new(
                     root.clone(),
                     ValuePresentation::Sequence {
