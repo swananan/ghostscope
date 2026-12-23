@@ -94,6 +94,81 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         })
     }
 
+    /// The validated low bit selects heap storage. For a short string
+    /// the other seven bits of the first byte count inline characters.
+    pub(super) fn libcxx_string(
+        &mut self,
+        base: RuntimeAddress<'ctx>,
+        status: Option<PointerValue<'ctx>>,
+    ) -> Result<(RuntimeAddress<'ctx>, IntValue<'ctx>)> {
+        let ty = self.context.i64_type();
+        let k = |n| ty.const_int(n, false);
+        let tag = self.metadata_read(base, 0, MemoryAccessSize::U64, status)?;
+        let b = &self.builder;
+        let flag = b.build_and(tag.value, k(1), "string_tag").map_err(error)?;
+        let long = b
+            .build_int_compare(IntPredicate::NE, flag, k(0), "long_string")
+            .map_err(error)?;
+        let inline = b
+            .build_int_add(base.value, k(1), "short_data")
+            .map_err(error)?;
+        let byte = b
+            .build_and(tag.value, k(255), "short_header")
+            .map_err(error)?;
+        let small = b
+            .build_right_shift(byte, k(1), false, "short_size")
+            .map_err(error)?;
+        let fits = b
+            .build_int_compare(IntPredicate::ULE, small, k(22), "short_fits")
+            .map_err(error)?;
+        let short_ok = b
+            .build_and(tag.offsets_found, fits, "short_valid")
+            .map_err(error)?;
+        let func = self.current_function("decode libc++ string")?;
+        let heap = self.context.append_basic_block(func, "string_heap");
+        let done = self.context.append_basic_block(func, "string_ready");
+        let before = self.current_insert_block("short string")?;
+        b.build_conditional_branch(long, heap, done)
+            .map_err(error)?;
+        b.position_at_end(heap);
+        let length = self.metadata_read(base, 8, MemoryAccessSize::U64, status)?;
+        let data = self.metadata_read(base, 16, MemoryAccessSize::U64, status)?;
+        let b = &self.builder;
+        // The allocation count includes a trailing NUL. Its low bit is
+        // reserved for the tag in this layout.
+        let cap = b
+            .build_and(tag.value, k(!1), "heap_allocation")
+            .map_err(error)?;
+        let room = b.build_not(data.value, "heap_room").map_err(error)?;
+        let mut valid = tag.offsets_found;
+        for check in [
+            length.offsets_found,
+            data.offsets_found,
+            b.build_int_compare(IntPredicate::NE, data.value, k(0), "heap_present")
+                .map_err(error)?,
+            b.build_int_compare(IntPredicate::ULT, length.value, cap, "heap_length_ok")
+                .map_err(error)?,
+            b.build_int_compare(IntPredicate::ULE, cap, room, "heap_fits")
+                .map_err(error)?,
+        ] {
+            valid = b.build_and(valid, check, "heap_valid").map_err(error)?;
+        }
+        let after = self.current_insert_block("long string")?;
+        b.build_unconditional_branch(done).map_err(error)?;
+        b.position_at_end(done);
+        let select = |short: IntValue<'ctx>, long: IntValue<'ctx>, name| {
+            let phi = b.build_phi(short.get_type(), name).map_err(error)?;
+            phi.add_incoming(&[(&short, before), (&long, after)]);
+            Ok::<_, CodeGenError>(phi.as_basic_value().into_int_value())
+        };
+        let address = RuntimeAddress {
+            value: select(inline, data.value, "string_data")?,
+            offsets_found: select(short_ok, valid, "string_valid")?,
+            unavailable_status: VariableStatus::AccessError,
+        };
+        Ok((address, select(small, length.value, "string_size")?))
+    }
+
     pub(super) fn split_sequence(
         &mut self,
         plan: &ghostscope_dwarf::VariableReadPlan,
@@ -163,16 +238,25 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         use ghostscope_dwarf::SequenceExtent;
         let ty = self.context.i64_type();
         let k = |n| ty.const_int(n, false);
-        let start = if split_length.is_some() {
-            base
+        let (start, resolved_length) = if layout.extent == SequenceExtent::LibcxxString {
+            let (start, len) = self.libcxx_string(base, status)?;
+            (start, Some(len))
+        } else if split_length.is_some() {
+            (base, split_length)
         } else if layout.inline {
-            base.with_value(
-                self.builder
-                    .build_int_add(base.value, k(layout.data), "inline_data")
-                    .map_err(error)?,
+            (
+                base.with_value(
+                    self.builder
+                        .build_int_add(base.value, k(layout.data), "inline_data")
+                        .map_err(error)?,
+                ),
+                None,
             )
         } else {
-            self.metadata_read(base, layout.data, MemoryAccessSize::U64, status)?
+            (
+                self.metadata_read(base, layout.data, MemoryAccessSize::U64, status)?,
+                None,
+            )
         };
         let stride = k(layout.stride);
         let mut ready = start.offsets_found;
@@ -210,7 +294,8 @@ impl<'ctx> EbpfContext<'ctx, '_> {
                     Ok::<_, CodeGenError>(read.value)
                 };
                 let count = match extent {
-                    SequenceExtent::Count(offset) => match split_length {
+                    SequenceExtent::LibcxxString => resolved_length.expect("decoded string"),
+                    SequenceExtent::Count(offset) => match resolved_length {
                         Some(length) => length,
                         None => word(offset)?,
                     },

@@ -72,6 +72,10 @@ enum ComplexArgSource<'ctx> {
         module_for_offsets: Option<String>,
         max_len: usize,
     },
+    LibcxxString {
+        descriptor: RuntimeAddress<'ctx>,
+        max_len: usize,
+    },
     /// Bounded byte capture through a pointer-and-length descriptor.
     IndirectBytes {
         descriptor: RuntimeAddress<'ctx>,

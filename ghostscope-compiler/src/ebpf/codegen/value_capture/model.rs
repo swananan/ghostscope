@@ -78,6 +78,9 @@ pub(in crate::ebpf::codegen) enum NestedValueRootSource {
     ProjectedView {
         fields: Vec<ProjectedViewFieldSource>,
     },
+    LibcxxString {
+        max_len: usize,
+    },
     IndirectBytes {
         data_offset: u64,
         data_access_size: ghostscope_dwarf::MemoryAccessSize,

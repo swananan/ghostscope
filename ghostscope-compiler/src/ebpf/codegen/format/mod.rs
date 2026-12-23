@@ -144,7 +144,9 @@ fn complex_format_static_payload_len(arg: &ComplexArg<'_>) -> Option<usize> {
         }
         ComplexArgSource::NestedValue { .. } => None,
         ComplexArgSource::MemDumpDynamic { .. } => None,
-        ComplexArgSource::IndirectBytes { .. } | ComplexArgSource::SplitBytes { .. } => None,
+        ComplexArgSource::LibcxxString { .. }
+        | ComplexArgSource::IndirectBytes { .. }
+        | ComplexArgSource::SplitBytes { .. } => None,
         ComplexArgSource::IndirectSequence { .. } => None,
         ComplexArgSource::IndirectRingSequence { .. } => None,
         ComplexArgSource::IndirectHashTable { .. } => None,
@@ -194,6 +196,7 @@ fn plan_complex_format_layout(
         } else if let ComplexArgSource::MemDumpDynamic { max_len, .. } = &arg.source {
             dynamic_max_lens.push(*max_len);
         } else if let ComplexArgSource::IndirectBytes { max_len, .. }
+        | ComplexArgSource::LibcxxString { max_len, .. }
         | ComplexArgSource::SplitBytes { max_len, .. } = &arg.source
         {
             dynamic_max_lens.push(
@@ -2130,6 +2133,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 reserved_len,
                 fields,
                 module_for_offsets.as_deref(),
+                *max_len,
+            ),
+            ComplexArgSource::LibcxxString {
+                descriptor,
+                max_len,
+            } => self.emit_libcxx_string(
+                status_ptr,
+                var_data_ptr,
+                descriptor,
+                reserved_len,
                 *max_len,
             ),
             ComplexArgSource::IndirectBytes {

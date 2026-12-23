@@ -221,6 +221,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     ComplexArgSource::ProjectedView { descriptor, fields },
                 )
             }
+            ghostscope_dwarf::ValueCapturePlan::LibcxxString { .. } => (
+                ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE.saturating_add(cap),
+                ComplexArgSource::LibcxxString {
+                    descriptor,
+                    max_len: cap,
+                },
+            ),
             ghostscope_dwarf::ValueCapturePlan::IndirectBytes {
                 data,
                 length,
@@ -753,25 +760,28 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         ..
                     }) = semantic_plan.as_ref()
                     {
-                        let fields = split_byte_fields(pieces, data, length)?;
-                        let max_len = self.compile_options.mem_dump_cap as usize;
-                        let arg = ComplexArg {
-                            var_name_index: self.trace_context.add_variable_name(display_name)?,
-                            type_index: self
-                                .trace_context
-                                .add_type_with_presentation(dwarf_type, presentation.clone())?,
-                            access_path: Vec::new(),
-                            data_len: ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE
-                                .saturating_add(max_len),
-                            source: ComplexArgSource::SplitBytes {
-                                fields: Box::new(fields),
-                                module_for_offsets: Self::module_path_for_offsets(
-                                    materialized.module_path.as_deref(),
-                                )?,
-                                max_len,
-                            },
-                        };
-                        return Ok(self.diagnosed_arg(arg, diagnostics.clone()));
+                        if let Some(fields) = split_byte_fields(pieces, data, length)? {
+                            let max_len = self.compile_options.mem_dump_cap as usize;
+                            let arg = ComplexArg {
+                                var_name_index: self
+                                    .trace_context
+                                    .add_variable_name(display_name)?,
+                                type_index: self
+                                    .trace_context
+                                    .add_type_with_presentation(dwarf_type, presentation.clone())?,
+                                access_path: Vec::new(),
+                                data_len: ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE
+                                    .saturating_add(max_len),
+                                source: ComplexArgSource::SplitBytes {
+                                    fields: Box::new(fields),
+                                    module_for_offsets: Self::module_path_for_offsets(
+                                        materialized.module_path.as_deref(),
+                                    )?,
+                                    max_len,
+                                },
+                            };
+                            return Ok(self.diagnosed_arg(arg, diagnostics.clone()));
+                        }
                     }
                     let data_len = usize::try_from(dwarf_type.size())
                         .map_err(|error| CodeGenError::DwarfError(error.to_string()))?;
@@ -781,12 +791,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             materialized.name, self.compile_options.mem_dump_cap,
                         )));
                     }
-                    if semantic_plan.is_some() {
-                        return Err(CodeGenError::DwarfError(format!(
-                            "split variable '{}' requires an address-backed semantic value capture",
-                            materialized.name,
-                        )));
-                    }
+                    // Address-based adapters cannot follow a split descriptor.
+                    // Preserve the raw fields, including any unavailable pieces.
                     let capture_type = materialized
                         .composite_capture_type()
                         .map_err(|error| CodeGenError::DwarfError(error.to_string()))?;
@@ -1313,7 +1319,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             | MemDumpDynamic { address, .. } => {
                 self.guard_print_address(address, status)?;
             }
-            IndirectBytes { descriptor, .. }
+            LibcxxString { descriptor, .. }
+            | IndirectBytes { descriptor, .. }
             | IndirectSequence { descriptor, .. }
             | IndirectRingSequence { descriptor, .. }
             | IndirectHashTable { descriptor, .. }
@@ -1468,6 +1475,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             ComplexArgSource::MemDump { .. }
             | ComplexArgSource::MemDumpDynamic { .. }
             | ComplexArgSource::SplitBytes { .. }
+            | ComplexArgSource::LibcxxString { .. }
             | ComplexArgSource::IndirectBytes { .. }
             | ComplexArgSource::IndirectSequence { .. }
             | ComplexArgSource::IndirectRingSequence { .. }

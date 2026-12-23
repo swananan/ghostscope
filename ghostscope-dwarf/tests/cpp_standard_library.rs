@@ -292,3 +292,151 @@ int main() { return demo::repeated._M_index + demo::reordered._M_index + demo::m
     assert!(plan("demo::missing").is_none());
     assert!(plan("demo::extra").is_none());
 }
+
+#[tokio::test]
+async fn anonymous_union_members_hide_bases_and_keep_nested_offsets() {
+    use ghostscope_dwarf::{MemberBase, TypeProjectionLayout, VariableAccessSegment};
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("anonymous.cc");
+    let binary = dir.path().join("anonymous");
+    // GCC omits DW_AT_data_member_location on the union's anonymous struct.
+    std::fs::write(
+        &source,
+        r#"
+namespace demo {
+struct Base { int val; };
+struct Derived : Base {
+    union { struct { int pad, val; }; int other; };
+};
+Derived obj{};
+}
+int main() { return demo::obj.val + demo::obj.Base::val; }
+"#,
+    )
+    .unwrap();
+    compile(&source, &binary, "-std=c++20");
+    let analyzer = DwarfAnalyzer::from_exec_path(&binary).await.unwrap();
+    let pc = analyzer
+        .resolve_pc(&analyzer.lookup_function_addresses("main")[0])
+        .unwrap();
+    let root = analyzer
+        .plan_cpp_qualified_access(&pc, "demo::obj", &VariableAccessPath::default())
+        .unwrap();
+    let ty = analyzer.resolved_type_for_plan(&root).unwrap().unwrap();
+    let offset = |segment| {
+        let field = analyzer
+            .project_resolved_type(&ty, &segment, Some(&binary))
+            .unwrap();
+        let TypeProjectionLayout::Member { offset } = field.layout else {
+            panic!("expected member")
+        };
+        offset
+    };
+    assert_eq!(offset(VariableAccessSegment::Field("val".into())), 8);
+    assert_eq!(offset(VariableAccessSegment::Field("other".into())), 4);
+    assert_eq!(
+        offset(VariableAccessSegment::ExplicitMember {
+            base: MemberBase::Record,
+            qualifier: vec!["Base".into()],
+            field: "val".into(),
+        }),
+        0
+    );
+}
+
+#[tokio::test]
+async fn libcxx_requires_matching_storage_and_template_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("layout.cc");
+    let binary = dir.path().join("layout");
+    // A matching name and sizeof are insufficient. In particular, reversing
+    // the tag and short length still gives a 24-byte string.
+    std::fs::write(
+        &source,
+        r#"
+namespace std { inline namespace __1 {
+template<class T, bool Packed = false> struct basic_string {
+    union {
+        struct { unsigned char __size_:7, __is_long_:1; T __data_[23]; } __s;
+        struct { unsigned long __is_long_:1, __cap_:63; unsigned long __size_; T *__data_; } __l;
+    } __rep_;
+};
+template<class T> struct basic_string<T, true> {
+    union {
+        struct { unsigned char __is_long_:1, __size_:7; T __data_[23]; } __s;
+        struct {
+            unsigned long __is_long_:1, __cap_:63;
+            unsigned long __size_:60, flags:4;
+            T *__data_;
+        } __l;
+    } __rep_;
+};
+template<class T, bool Packed = false> struct basic_string_view { T *__data_; long __size_; };
+template<class T> struct basic_string_view<T, true> {
+    T *__data_;
+    unsigned long __size_:60, flags:4;
+};
+template<class T> struct vector { T *__begin_, *__end_; long *__cap_; };
+template<class T, unsigned long N> struct array { T __elems_[N+1]; };
+template<class T, unsigned long N> struct span { T *__data_; unsigned long __size_; };
+template<unsigned long N> struct span<long, N> {
+    long *__data_;
+    unsigned long __size_:60, flags:4;
+};
+} }
+namespace demo {
+std::basic_string<char> bad_tag{};
+std::basic_string_view<char> signed_size{};
+std::basic_string<char, true> packed_string{};
+std::basic_string_view<char, true> packed_view{};
+std::span<long, ~0UL> packed_span{};
+std::vector<int> wrong_pointer{};
+std::array<int, 3> wrong_extent{};
+std::span<int, 3> conflicting_extent{};
+std::span<int, ~0UL> dynamic{};
+}
+int main() { return 0; }
+"#,
+    )
+    .unwrap();
+    compile(&source, &binary, "-std=c++20");
+    let analyzer = DwarfAnalyzer::from_exec_path(&binary).await.unwrap();
+    let pc = analyzer
+        .resolve_pc(&analyzer.lookup_function_addresses("main")[0])
+        .unwrap();
+    for name in [
+        "bad_tag",
+        "signed_size",
+        "packed_string",
+        "packed_view",
+        "packed_span",
+        "wrong_pointer",
+        "wrong_extent",
+        "conflicting_extent",
+        "dynamic",
+    ] {
+        let root = analyzer
+            .plan_cpp_qualified_access(
+                &pc,
+                &format!("demo::{name}"),
+                &VariableAccessPath::default(),
+            )
+            .unwrap();
+        let ty = analyzer.resolved_type_for_plan(&root).unwrap().unwrap();
+        let expected = name == "dynamic";
+        assert_eq!(
+            analyzer
+                .value_read_plan(&ty, Some(&binary))
+                .unwrap()
+                .is_some(),
+            expected,
+            "{name}"
+        );
+        assert_eq!(
+            analyzer.cpp_object(&ty, Some(&binary)).unwrap().is_some(),
+            expected,
+            "{name}"
+        );
+    }
+}

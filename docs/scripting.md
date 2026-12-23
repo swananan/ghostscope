@@ -162,13 +162,13 @@ GhostScope's script syntax is source-language agnostic, but real-world support d
 | Source language | Support level | What to expect |
 | --- | --- | --- |
 | C | Best | This is the primary target. Plain locals, globals, x86_64 executable static thread-local variables, pointers, arrays, structs, enums, and C strings map most directly to the current DWARF readers and script operators. |
-| C++ | Partial | Select overloads by signature and use qualified names, non-virtual bases, scoped enums, references, `this` and `nullptr` comparisons. [Read-only libstdc++ operations](#read-only-c-operations) require a verified DWARF layout. |
+| C++ | Partial | Select overloads by signature and use qualified names, non-virtual bases, scoped enums, references, `this` and `nullptr` comparisons. [Read-only standard library operations](#read-only-c-operations) require a verified DWARF layout. |
 | Rust | Targeted | See [read-only expressions](#read-only-rust-expressions) and [value presentation](#rust-value-presentation). |
 
 Practical guidance:
 - Prefer C targets when you need the highest success rate for complex DWARF expressions.
 - GhostScope recognizes `DW_OP_form_tls_address`, which is used for both static and dynamic TLS. Runtime address resolution currently supports executable static TLS on x86_64 and AArch64; dynamic/shared-library TLS is not modeled yet.
-- For C++ smart pointers, strings and containers, see [libstdc++ values](#libstdc-values).
+- For C++ smart pointers, strings and containers, see [libstdc++ values](#libstdc-values) and [libc++ values](#libc-values).
 - Rust support is determined from each target type's language, identity, and
   validated DWARF layout. A rustc release parsed from `DW_AT_producer` is only
   advisory metadata; it never establishes a private layout by itself.
@@ -500,7 +500,7 @@ print obj.field.items[i + 1];
 Tips:
 - `ptr.field` still auto-dereferences pointers when safe. For a native pointer, `ptr->field` dereferences it once. C++ also supports `->` on verified `unique_ptr`, `shared_ptr` and `optional` objects. Printing a pointer shows its address. Use `*ptr` to print its pointee.
 - In C++, a direct member hides inherited members of the same name. Select a non-virtual base with `obj.Base::field`, `ptr->Base::field` or `ptr->ns::Base::field`. If two bases declare `id`, use `print "{} {}", p->Left::id, p->Right::id;`. Ambiguous subobjects fail compilation. Virtual base offsets and user-defined `operator->` implementations are unsupported. Bitfields can be read but have no separate address.
-- Array access: supported for arrays such as `arr[index]`, chain-tail `a.b.c[index]`, and array elements followed by member access such as `arr[index].field` or `a.b[index].c`, where `index` can be an integer literal or an integer expression such as `i + 1`. Address-of forms like `&arr[i]` and `&a.b.c[i]` can be printed as pointers, used as memory-format inputs (`{:x.N}`/`{:s.N}`), or passed to `memcmp`. Multi-dimensional arrays support mixed literal/expression indices (`matrix[i][2]`, `cube[i][j][k]`), member access (`obj.cells[i][j].field`), and address-of (`&matrix[i][j]`). Partial indexing (`matrix[i]`) prints a row; pointers to rows use the row size as their stride. Layout must be contiguous and row-major with zero-based bounds and known inner extents. Runtime-sized inner dimensions, explicit DWARF strides, and column-major layouts are unsupported. Native array and raw pointer indices are unchecked. The [libstdc++ sequence operations](#read-only-c-operations) check indices against the logical length.
+- Array access: supported for arrays such as `arr[index]`, chain-tail `a.b.c[index]`, and array elements followed by member access such as `arr[index].field` or `a.b[index].c`, where `index` can be an integer literal or an integer expression such as `i + 1`. Address-of forms like `&arr[i]` and `&a.b.c[i]` can be printed as pointers, used as memory-format inputs (`{:x.N}`/`{:s.N}`), or passed to `memcmp`. Multi-dimensional arrays support mixed literal/expression indices (`matrix[i][2]`, `cube[i][j][k]`), member access (`obj.cells[i][j].field`), and address-of (`&matrix[i][j]`). Partial indexing (`matrix[i]`) prints a row; pointers to rows use the row size as their stride. Layout must be contiguous and row-major with zero-based bounds and known inner extents. Runtime-sized inner dimensions, explicit DWARF strides, and column-major layouts are unsupported. Native array and raw pointer indices are unchecked. The [C++ sequence operations](#read-only-c-operations) check indices against the logical length.
 
 #### C++ names, objects and references
 
@@ -542,6 +542,24 @@ trace ns1::Foo::bar(int) {
 - The strings print as `"tiny" "a\0\xff"`. GhostScope reads `std::string` (new ABI) and `std::string_view` by byte length, including embedded zeros. Short and heap strings use the same read plan.
 - The vector prints as `[10, -20, 30]`. The last line prints 42 and the second element's address. The capture limit can truncate a display. Indexing uses the live length, so a valid index remains usable past the displayed prefix.
 - Out-of-range indices and inconsistent vector pointers produce an access error. If DWARF cannot prove the layout, ordinary printing can fall back to raw fields, and indexing is rejected. With Clang, try rebuilding with `-g -fstandalone-debug`. See [value diagnostics](value-diagnostics.md).
+
+#### libc++ values
+
+For 64-bit libc++ targets using `std::__1`, GhostScope can display and query
+`string`, `string_view`, `vector<T>`, `array<T, N>` and fixed or dynamic
+`span<T>`. These types support the same [read-only operations](#read-only-c-operations)
+as their libstdc++ counterparts. For example, with a `vector<string>` named
+`names`, a probe can check `!names.empty() && names[0].starts_with("GET ")`.
+
+GhostScope checks the actual fields and template arguments in DWARF.
+For the default little-endian 24-byte `string` layout it validates the
+short/long tag and both storage layouts before reading any string. Embedded
+NULs count toward the length. If Clang omitted library type definitions,
+try `-g -fstandalone-debug`. Alternate string layouts, wide strings and
+`vector<bool>` are unsupported. If the compiler splits an array or span
+argument across registers, printing it shows its raw fields. For a split
+`string_view` with an optimized-out pointer or length, printing shows the
+remaining fields and marks the missing field as unavailable.
 
 #### Read-only C++ operations
 

@@ -469,6 +469,18 @@ pub(in crate::ebpf::codegen) fn compile_nested_root_source(
                 len,
             )
         }
+        ghostscope_dwarf::ValueCapturePlan::LibcxxString { .. } => {
+            let Some(max_len) =
+                budget.checked_sub(ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE)
+            else {
+                return Ok(None);
+            };
+            (
+                plan.root_type.summary.clone(),
+                NestedValueRootSource::LibcxxString { max_len },
+                budget,
+            )
+        }
         ghostscope_dwarf::ValueCapturePlan::IndirectBytes {
             data,
             length,

@@ -1,4 +1,4 @@
-//! libstdc++ layouts supported by the read-only value and indexing plans.
+//! C++ standard library layouts supported by the read-only value and indexing plans.
 use super::super::{adapter::ValueLayoutResolution, ValueAdapterContext};
 use crate::{
     strip_type_aliases, PointerRangeLayout, ResolvedType, TypeInfo, TypeProjection,
@@ -8,6 +8,11 @@ use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
+    LibcxxString,
+    LibcxxView,
+    LibcxxVector,
+    LibcxxArray,
+    LibcxxSpan,
     String,
     View,
     Vector,
@@ -69,6 +74,11 @@ pub(crate) fn resolve(name: Option<&str>) -> ValueLayoutResolution<Layout> {
         return ValueLayoutResolution::NotApplicable;
     };
     let (adapter, layout) = match owner {
+        "std::__1::basic_string" => ("libc++::string", Layout::LibcxxString),
+        "std::__1::basic_string_view" => ("libc++::string_view", Layout::LibcxxView),
+        "std::__1::vector" => ("libc++::vector", Layout::LibcxxVector),
+        "std::__1::array" => ("libc++::array", Layout::LibcxxArray),
+        "std::__1::span" => ("libc++::span", Layout::LibcxxSpan),
         "std::__cxx11::basic_string" => ("libstdc++::string", Layout::String),
         "std::basic_string_view" => ("libstdc++::string_view", Layout::View),
         "std::vector" => ("libstdc++::vector", Layout::Vector),
@@ -90,9 +100,12 @@ pub(crate) fn resolve(name: Option<&str>) -> ValueLayoutResolution<Layout> {
         "std::span" => ("libstdc++::span", Layout::Span),
         _ => return ValueLayoutResolution::NotApplicable,
     };
-    if (layout == Layout::Vector && args.split([',', '>']).next() == Some("bool"))
-        || (matches!(layout, Layout::String | Layout::View)
-            && !args.starts_with("char,")
+    if (matches!(layout, Layout::Vector | Layout::LibcxxVector)
+        && args.split([',', '>']).next() == Some("bool"))
+        || (matches!(
+            layout,
+            Layout::String | Layout::View | Layout::LibcxxString | Layout::LibcxxView
+        ) && !args.starts_with("char,")
             && args != "char>")
     {
         return ValueLayoutResolution::Rejected {
@@ -101,6 +114,15 @@ pub(crate) fn resolve(name: Option<&str>) -> ValueLayoutResolution<Layout> {
         };
     }
     ValueLayoutResolution::Applied { adapter, layout }
+}
+
+// The decoder loads all eight bytes. A bitfield can share that storage
+// with unrelated flags even when its declared type is unsigned long.
+pub(super) fn is_length_word(field: &TypeProjection) -> bool {
+    let ty = &field.resolved_type.summary;
+    ty.size() == 8
+        && crate::c_integer_comparison_type(ty)
+            .is_some_and(|n| n.is_unsigned && n.size == 8 && n.bitfield_width.is_none())
 }
 
 fn offset(projection: &TypeProjection, size: u64) -> Option<u64> {
@@ -113,13 +135,39 @@ fn offset(projection: &TypeProjection, size: u64) -> Option<u64> {
         .then_some(offset)
 }
 
+impl Layout {
+    pub(super) fn vector_start(self) -> &'static [&'static str] {
+        if self == Self::LibcxxVector {
+            &["__begin_"]
+        } else {
+            &["_M_impl", "_M_start"]
+        }
+    }
+
+    pub(super) fn span_fields(self) -> (&'static [&'static str], &'static [&'static str]) {
+        if self == Self::LibcxxSpan {
+            (&["__data_"], &["__size_"])
+        } else {
+            (&["_M_ptr"], &["_M_extent", "_M_extent_value"])
+        }
+    }
+}
+
 pub(crate) fn build(
     ctx: &dyn ValueAdapterContext,
     root: &ResolvedType,
     path: Option<&Path>,
     layout: Layout,
 ) -> Option<ValueReadPlan> {
-    if !matches!(layout, Layout::String | Layout::View | Layout::Vector) {
+    if !matches!(
+        layout,
+        Layout::String
+            | Layout::View
+            | Layout::LibcxxString
+            | Layout::LibcxxView
+            | Layout::Vector
+            | Layout::LibcxxVector
+    ) {
         return super::object::build(ctx, root, path, layout);
     }
     let size = root.summary.size();
@@ -157,7 +205,7 @@ pub(crate) fn build(
         offset(&p, size)?;
         Some(p)
     };
-    if layout == Layout::Vector {
+    if matches!(layout, Layout::Vector | Layout::LibcxxVector) {
         let stride = element.summary.size();
         if stride == 0
             || matches!(
@@ -167,9 +215,21 @@ pub(crate) fn build(
         {
             return None;
         }
-        let start = offset(&pointer(&["_M_impl", "_M_start"])?, size)?;
-        let end = offset(&pointer(&["_M_impl", "_M_finish"])?, size)?;
-        let capacity = offset(&pointer(&["_M_impl", "_M_end_of_storage"])?, size)?;
+        let start = offset(&pointer(layout.vector_start())?, size)?;
+        let (end, capacity) = if layout == Layout::LibcxxVector {
+            // New libc++ uses an anonymous struct instead of __compressed_pair.
+            (
+                pointer(&["__end_"])?,
+                pointer(&["__cap_"]).or_else(|| pointer(&["__end_cap_", "__value_"]))?,
+            )
+        } else {
+            (
+                pointer(&["_M_impl", "_M_finish"])?,
+                pointer(&["_M_impl", "_M_end_of_storage"])?,
+            )
+        };
+        let end = offset(&end, size)?;
+        let capacity = offset(&capacity, size)?;
         if start + 8 != end || end + 8 != capacity {
             return None;
         }
@@ -193,6 +253,10 @@ pub(crate) fn build(
         return None;
     }
     let (data, length) = match layout {
+        Layout::LibcxxString => {
+            return super::libcxx::string(ctx, root, path, &element);
+        }
+        Layout::LibcxxView => (pointer(&["__data_"])?, field(&["__size_"])?),
         Layout::String => (
             pointer(&["_M_dataplus", "_M_p"])?,
             field(&["_M_string_length"])?,
@@ -200,9 +264,7 @@ pub(crate) fn build(
         Layout::View => (pointer(&["_M_str"])?, field(&["_M_len"])?),
         _ => unreachable!(),
     };
-    if offset(&data, size)? == offset(&length, size)?
-        || !crate::c_integer_comparison_type(&length.resolved_type.summary)?.is_unsigned
-    {
+    if offset(&data, size)? == offset(&length, size)? || !is_length_word(&length) {
         return None;
     }
     Some(ValueReadPlan::new(

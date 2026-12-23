@@ -1,6 +1,7 @@
 //! Resolve a C++ member against concrete subobjects. Never deduplicate paths
 //! by type: two non-virtual bases can have the same DIE and distinct storage.
 pub(crate) mod containers;
+mod libcxx;
 pub(crate) mod object;
 pub(crate) mod value;
 use crate::{Result, TypeId};
@@ -13,7 +14,7 @@ pub(crate) struct Base {
 
 pub(crate) enum Children<M> {
     Direct(M),
-    Bases(Vec<Base>),
+    Subobjects(Vec<Base>),
 }
 
 pub(crate) struct Selection<M> {
@@ -21,6 +22,7 @@ pub(crate) struct Selection<M> {
     pub offset: u64,
 }
 
+#[derive(Clone)]
 struct Subobject {
     ty: TypeId,
     path: Vec<String>,
@@ -42,6 +44,8 @@ impl Subobject {
     }
 }
 
+/// With a field name, inspect only direct declarations and anonymous
+/// subobjects in this scope. Without a name, enumerate actual bases.
 pub(crate) fn select_member<M>(
     root: TypeId,
     qualifier: &[String],
@@ -60,7 +64,7 @@ pub(crate) fn select_member<M>(
     let qualifier_name = qualifier.join("::");
     if !qualifier.is_empty() {
         while let Some(node) = pending.pop() {
-            let Children::Bases(bases) = children(node.ty, None)? else {
+            let Children::Subobjects(bases) = children(node.ty, None)? else {
                 unreachable!()
             };
             for base in bases {
@@ -90,13 +94,28 @@ pub(crate) fn select_member<M>(
 
     let mut found = Vec::new();
     while let Some(node) = pending.pop() {
-        match children(node.ty, Some(field))? {
-            Children::Direct(member) => found.push((node, member)),
-            Children::Bases(bases) => {
-                for base in bases {
-                    check_budget(&mut visited, node.path.len())?;
-                    pending.push(node.descend(base)?);
+        // Injected members hide bases of this particular subobject. A
+        // match in a sibling base must still participate in ambiguity checks.
+        let previous = found.len();
+        let mut scope = vec![node.clone()];
+        while let Some(local) = scope.pop() {
+            match children(local.ty, Some(field))? {
+                Children::Direct(member) => found.push((local, member)),
+                Children::Subobjects(anonymous) => {
+                    for edge in anonymous {
+                        check_budget(&mut visited, local.path.len())?;
+                        scope.push(local.descend(edge)?);
+                    }
                 }
+            }
+        }
+        if found.len() == previous {
+            let Children::Subobjects(bases) = children(node.ty, None)? else {
+                unreachable!()
+            };
+            for base in bases {
+                check_budget(&mut visited, node.path.len())?;
+                pending.push(node.descend(base)?);
             }
         }
     }
@@ -159,7 +178,7 @@ mod tests {
         let lookup = |id: TypeId, field: Option<&str>| {
             Ok(match (id.die.offset, field) {
                 (0, Some("x")) => Children::Direct(ty(3)),
-                (0, None) => Children::Bases(vec![base(1, "Base", 8)]),
+                (0, None) => Children::Subobjects(vec![base(1, "Base", 8)]),
                 (1, Some("x")) => Children::Direct(ty(4)),
                 _ => panic!("unexpected query"),
             })
@@ -174,9 +193,10 @@ mod tests {
     fn diamond_keeps_repeated_base_paths_distinct() {
         let lookup = |id: TypeId, field: Option<&str>| {
             Ok(match id.die.offset {
-                0 => Children::Bases(vec![base(1, "Left", 0), base(2, "Right", 8)]),
-                1 | 2 => Children::Bases(vec![base(3, "Common", 4)]),
-                3 if field.is_none() => Children::Bases(vec![]),
+                0..=2 if field.is_some() => Children::Subobjects(vec![]),
+                0 => Children::Subobjects(vec![base(1, "Left", 0), base(2, "Right", 8)]),
+                1 | 2 => Children::Subobjects(vec![base(3, "Common", 4)]),
+                3 if field.is_none() => Children::Subobjects(vec![]),
                 3 => Children::Direct(ty(4)),
                 _ => unreachable!(),
             })
@@ -196,7 +216,9 @@ mod tests {
     fn bad_or_unbounded_layouts_are_never_unique_candidates() {
         for offset in [1, u64::MAX] {
             let error = select_member(ty(0), &[], "x", |_, _| {
-                Ok(Children::<TypeId>::Bases(vec![base(0, "Cycle", offset)]))
+                Ok(Children::<TypeId>::Subobjects(vec![base(
+                    0, "Cycle", offset,
+                )]))
             })
             .err()
             .unwrap()

@@ -10,6 +10,45 @@ struct IndirectPayload<'ctx> {
 }
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
+    pub(super) fn emit_libcxx_string(
+        &mut self,
+        status_ptr: PointerValue<'ctx>,
+        payload_ptr: PointerValue<'ctx>,
+        descriptor: &RuntimeAddress<'ctx>,
+        reserved_len: usize,
+        max_len: usize,
+    ) -> Result<()> {
+        let shape = IndirectCaptureShape::Bytes;
+        if !self.indirect_header_fits(status_ptr, reserved_len, shape)? {
+            return Ok(());
+        }
+        let function = self.current_function("capture libc++ string")?;
+        let finish = self.context.append_basic_block(function, "string_finish");
+        let capture = crate::ebpf::helper_functions::MemoryReadErrorCapture {
+            status_ptr,
+            payload_ptr,
+            reserved_len,
+        };
+        let (data, original_len) = self.with_memory_read_error_capture(capture, |ctx| {
+            ctx.libcxx_string(*descriptor, Some(status_ptr))
+        })?;
+        self.continue_if_piece_available(status_ptr, finish, "string_metadata")?;
+        self.emit_indirect_payload(
+            status_ptr,
+            payload_ptr,
+            reserved_len,
+            finish,
+            IndirectPayload {
+                data_address: data.value,
+                original_len,
+                shape,
+                max_len,
+                metadata_valid: Some(data.offsets_found),
+                ring: None,
+            },
+        )
+    }
+
     pub(super) fn emit_split_bytes(
         &mut self,
         status_ptr: PointerValue<'ctx>,

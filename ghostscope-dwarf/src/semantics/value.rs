@@ -331,6 +331,10 @@ pub struct PointerRangeLayout {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ValueCapturePlan {
     PointerRange(PointerRangeLayout),
+    /// Verified libc++ short/long string. The long pointer supplies the data() type.
+    LibcxxString {
+        data: TypeProjection,
+    },
     /// Non-contiguous or fixed-extent sequences, normalized into sequence events.
     Traversal(crate::TraversalLayout),
     /// Read an embedded value at a DWARF-derived member projection and present

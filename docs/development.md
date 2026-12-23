@@ -197,6 +197,17 @@ cargo build -p ghostscope -p dwarf-tool --all-features
 sudo cargo test -p ghostscope-e2e-tests --tests --all-features -- --nocapture
 ```
 
+The host libc++ test builds the same C++20 fixture with both `-O0` and `-O2`
+for DWARF 4 and 5. By default, the test runs when `clang++` finds libc++ 18
+or newer headers and can compile and link a small C++20 program with libc++
+and libc++abi. Set `GHOSTSCOPE_LIBCXX_CXX` to a compiler or a colon-separated
+list of compiler paths to bypass these checks and require every listed
+compiler to build and run the fixture.
+
+```bash
+sudo env GHOSTSCOPE_LIBCXX_CXX=clang++-22 cargo test -p ghostscope-e2e-tests --all-features --test libcxx_execution -- --nocapture
+```
+
 ### DWARF Performance Baselines
 
 DWARF parser performance baselines are documented separately under

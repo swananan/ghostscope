@@ -158,12 +158,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install LLVM 22, Polly, and GDB
+      - name: Install LLVM 22, Polly, libc++, and GDB
         run: |
           wget https://apt.llvm.org/llvm.sh
           chmod +x llvm.sh
           sudo ./llvm.sh 22
-          sudo apt-get install -y llvm-22-dev libpolly-22-dev gdb
+          sudo apt-get install -y llvm-22-dev libpolly-22-dev gdb clang-22 libc++-22-dev libc++abi-22-dev
           command -v gdb-add-index
 
       - name: Install Rust toolchain
@@ -257,6 +257,7 @@ jobs:
             RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
             LLVM_SYS_221_PREFIX="$LLVM_SYS_221_PREFIX" \
             RUST_BACKTRACE="$RUST_BACKTRACE" \
+            GHOSTSCOPE_LIBCXX_CXX=clang++-22 \
             GHOSTSCOPE_REQUIRE_RUST_135_E2E="$GHOSTSCOPE_REQUIRE_RUST_135_E2E" \
             GHOSTSCOPE_REQUIRE_RUST_E2E_TOOLCHAINS="$GHOSTSCOPE_REQUIRE_RUST_E2E_TOOLCHAINS" \
             GHOSTSCOPE_PRESERVE_PRECOMPILED_FIXTURES="$GHOSTSCOPE_PRESERVE_PRECOMPILED_FIXTURES" \
