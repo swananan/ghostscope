@@ -1,6 +1,6 @@
 //! Pure descriptor arithmetic shared by bounded capture and element access.
 use super::context::{CodeGenError, EbpfContext, PrintAccessStatus, Result, RuntimeAddress};
-use ghostscope_dwarf::MemoryAccessSize;
+use ghostscope_dwarf::{MemoryAccessSize, SequenceLayout};
 fn error(e: inkwell::builder::BuilderError) -> CodeGenError {
     CodeGenError::Builder(e.to_string())
 }
@@ -9,6 +9,15 @@ use inkwell::{
     values::{IntValue, PointerValue},
     IntPredicate,
 };
+
+pub(super) enum SequenceSource<'ctx> {
+    Memory(RuntimeAddress<'ctx>, SequenceLayout),
+    Split {
+        start: RuntimeAddress<'ctx>,
+        count: IntValue<'ctx>,
+        stride: u64,
+    },
+}
 
 impl<'ctx> EbpfContext<'ctx, '_> {
     pub(super) fn checked_pointer_range(
@@ -172,20 +181,26 @@ impl<'ctx> EbpfContext<'ctx, '_> {
     pub(super) fn split_sequence(
         &mut self,
         plan: &ghostscope_dwarf::VariableReadPlan,
-        layout: ghostscope_dwarf::SequenceLayout,
+        layout: SequenceLayout,
         pc: u64,
         status: Option<PointerValue<'ctx>>,
-    ) -> Result<(RuntimeAddress<'ctx>, IntValue<'ctx>)> {
-        use ghostscope_dwarf::{SequenceExtent, VariableMaterialization};
+    ) -> Result<SequenceSource<'ctx>> {
+        use ghostscope_dwarf::VariableMaterialization;
         let desc = self.variable_read_plan_to_materialization(plan.clone(), pc)?;
-        let (VariableMaterialization::Composite { pieces }, SequenceExtent::Count(length)) =
-            (&desc.materialization, layout.extent)
+        let (
+            VariableMaterialization::Composite { pieces },
+            SequenceLayout::Count {
+                data,
+                length,
+                stride,
+            },
+        ) = (&desc.materialization, layout)
         else {
             return Err(CodeGenError::DwarfError(
                 "unsupported split sequence layout".into(),
             ));
         };
-        if layout.inline || length == layout.data {
+        if length == data {
             return Err(CodeGenError::DwarfError("invalid split descriptor".into()));
         }
         let hint = Self::module_path_for_offsets(plan.module_path.as_deref())?;
@@ -206,7 +221,7 @@ impl<'ctx> EbpfContext<'ctx, '_> {
                 })?;
             self.load_piece_value(piece, &plan.name, Some(slot), hint.as_deref())
         };
-        let start = read(layout.data)?;
+        let start = read(data)?;
         let count = read(length)?;
         let state = self
             .builder
@@ -222,147 +237,171 @@ impl<'ctx> EbpfContext<'ctx, '_> {
                 "descriptor_ok",
             )
             .map_err(error)?;
-        Ok((self.checked_result(start, ready, status)?, count))
+        Ok(SequenceSource::Split {
+            start: self.checked_result(start, ready, status)?,
+            count,
+            stride,
+        })
     }
 
     pub(super) fn sequence_access(
         &mut self,
-        base: RuntimeAddress<'ctx>,
-        layout: ghostscope_dwarf::SequenceLayout,
+        source: SequenceSource<'ctx>,
         op: crate::sema::SequenceOp<IntValue<'ctx>>,
         status: Option<PointerValue<'ctx>>,
-        split_length: Option<IntValue<'ctx>>,
     ) -> Result<RuntimeAddress<'ctx>> {
         use crate::sema::SequenceOp;
-        use ghostscope_dwarf::SequenceExtent;
+        use SequenceLayout as Layout;
+        use SequenceSource::{Memory, Split};
         let ty = self.context.i64_type();
         let k = |n| ty.const_int(n, false);
-        let (start, resolved_length) = if layout.extent == SequenceExtent::LibcxxString {
-            let (start, len) = self.libcxx_string(base, status)?;
-            (start, Some(len))
-        } else if split_length.is_some() {
-            (base, split_length)
-        } else if layout.inline {
-            (
-                base.with_value(
-                    self.builder
-                        .build_int_add(base.value, k(layout.data), "inline_data")
-                        .map_err(error)?,
-                ),
-                None,
-            )
-        } else {
-            (
-                self.metadata_read(base, layout.data, MemoryAccessSize::U64, status)?,
-                None,
-            )
+        let (base, stride_bytes) = match source {
+            Memory(base, layout) => (base, layout.stride()),
+            Split { start, stride, .. } => (start, stride),
         };
-        let stride = k(layout.stride);
-        let mut ready = start.offsets_found;
+        let stride = k(stride_bytes);
+        let mut ready = base.offsets_found;
+        let mut word = |offset| {
+            let read = self.metadata_read(base, offset, MemoryAccessSize::U64, status)?;
+            ready = self
+                .builder
+                .build_and(ready, read.offsets_found, "metadata_available")
+                .map_err(error)?;
+            Ok::<_, CodeGenError>(read.value)
+        };
         let mut ring = None;
-        let (count, capacity) = match layout.extent {
-            SequenceExtent::End { end, capacity } => {
-                let end = self.metadata_read(base, end, MemoryAccessSize::U64, status)?;
-                let cap = self.metadata_read(base, capacity, MemoryAccessSize::U64, status)?;
-                let (count, valid) =
-                    self.checked_pointer_range(start.value, end.value, cap.value, layout.stride)?;
-                for check in [valid, end.offsets_found, cap.offsets_found] {
-                    ready = self
-                        .builder
-                        .build_and(ready, check, "sequence_valid")
-                        .map_err(error)?
-                }
+        let (start, count, capacity) = match source {
+            Split { start, count, .. } => (start.value, count, count),
+            Memory(_, Layout::LibcxxString) => {
+                let (data, len) = self.libcxx_string(base, status)?;
+                ready = data.offsets_found;
+                (data.value, len, len)
+            }
+            Memory(_, Layout::PointerRange(range)) => {
+                let start = word(range.start)?;
+                let end = word(range.end)?;
+                let cap = word(range.capacity)?;
+                let (count, valid) = self.checked_pointer_range(start, end, cap, stride_bytes)?;
+                ready = self
+                    .builder
+                    .build_and(ready, valid, "sequence_valid")
+                    .map_err(error)?;
                 let bytes = self
                     .builder
-                    .build_int_sub(cap.value, start.value, "capacity_bytes")
+                    .build_int_sub(cap, start, "capacity_bytes")
                     .map_err(error)?;
-                (
-                    count,
-                    self.builder
-                        .build_int_unsigned_div(bytes, stride, "capacity")
-                        .map_err(error)?,
-                )
+                let capacity = self
+                    .builder
+                    .build_int_unsigned_div(bytes, stride, "capacity")
+                    .map_err(error)?;
+                (start, count, capacity)
             }
-            extent => {
-                let mut word = |offset| {
-                    let read = self.metadata_read(base, offset, MemoryAccessSize::U64, status)?;
-                    ready = self
-                        .builder
-                        .build_and(ready, read.offsets_found, "metadata_available")
-                        .map_err(error)?;
-                    Ok::<_, CodeGenError>(read.value)
+            Memory(
+                _,
+                Layout::Fixed {
+                    data,
+                    inline,
+                    count,
+                    ..
+                },
+            ) => {
+                let start = if inline {
+                    self.builder
+                        .build_int_add(base.value, k(data), "inline_data")
+                        .map_err(error)?
+                } else {
+                    word(data)?
                 };
-                let count = match extent {
-                    SequenceExtent::LibcxxString => resolved_length.expect("decoded string"),
-                    SequenceExtent::Count(offset) => match resolved_length {
-                        Some(length) => length,
-                        None => word(offset)?,
-                    },
-                    SequenceExtent::Buffer { length: offset, .. }
-                    | SequenceExtent::Ring { length: offset, .. } => word(offset)?,
-                    SequenceExtent::Fixed(n) => k(n),
-                    SequenceExtent::End { .. } => unreachable!(),
+                (start, k(count), k(count))
+            }
+            Memory(_, Layout::Count { data, length, .. }) => {
+                let start = word(data)?;
+                let count = word(length)?;
+                (start, count, count)
+            }
+            Memory(
+                _,
+                Layout::Buffer {
+                    data,
+                    length,
+                    capacity,
+                    ..
+                },
+            ) => {
+                let start = word(data)?;
+                let count = word(length)?;
+                let capacity = if stride_bytes == 0 {
+                    k(u64::MAX)
+                } else {
+                    word(capacity)?
                 };
-                let capacity = match extent {
-                    SequenceExtent::Buffer { .. } | SequenceExtent::Ring { .. }
-                        if layout.stride == 0 =>
-                    {
-                        k(u64::MAX)
-                    }
-                    SequenceExtent::Buffer { capacity, .. } => word(capacity)?,
-                    SequenceExtent::Ring {
-                        start, capacity, ..
-                    } => {
-                        ring = Some(word(start)?);
-                        word(capacity)?
-                    }
-                    _ => count,
+                (start, count, capacity)
+            }
+            Memory(
+                _,
+                Layout::Ring {
+                    data,
+                    length,
+                    start: head,
+                    capacity,
+                    ..
+                },
+            ) => {
+                let start = word(data)?;
+                let count = word(length)?;
+                let capacity = if stride_bytes == 0 {
+                    k(u64::MAX)
+                } else {
+                    ring = Some(word(head)?);
+                    word(capacity)?
                 };
-                if layout.stride == 0 {
-                    let value = match op {
-                        SequenceOp::Len => count,
-                        SequenceOp::Empty => self.is_zero(count)?,
-                        SequenceOp::Capacity => capacity,
-                        _ => return Err(CodeGenError::TypeError("zero element stride".into())),
-                    };
-                    return self.checked_result(value, ready, status);
-                }
-                let b = &self.builder;
-                let room = b.build_not(start.value, "bytes_available").map_err(error)?;
-                let max = b
-                    .build_int_unsigned_div(room, stride, "max_count")
-                    .map_err(error)?;
-                let fits = b
-                    .build_int_compare(IntPredicate::ULE, capacity, max, "size_fits")
-                    .map_err(error)?;
-                let empty = b
-                    .build_int_compare(IntPredicate::EQ, count, k(0), "sequence_empty")
-                    .map_err(error)?;
-                let allocated = b
-                    .build_int_compare(IntPredicate::NE, start.value, k(0), "sequence_allocated")
-                    .map_err(error)?;
-                let valid = b.build_or(empty, allocated, "storage_ok").map_err(error)?;
-                let bounded = b
-                    .build_int_compare(IntPredicate::ULE, count, capacity, "length_within_capacity")
-                    .map_err(error)?;
-                if let Some(head) = ring {
-                    let inside = b
-                        .build_int_compare(IntPredicate::ULT, head, capacity, "valid_head")
-                        .map_err(error)?;
-                    let no_storage = b
-                        .build_int_compare(IntPredicate::EQ, head, k(0), "zero_head")
-                        .map_err(error)?;
-                    let head_ok = b
-                        .build_or(inside, no_storage, "head_in_ring")
-                        .map_err(error)?;
-                    ready = b.build_and(ready, head_ok, "ring_valid").map_err(error)?;
-                }
-                for check in [fits, valid, bounded] {
-                    ready = b.build_and(ready, check, "span_valid").map_err(error)?
-                }
-                (count, capacity)
+                (start, count, capacity)
             }
         };
+        if !matches!(source, Memory(_, Layout::PointerRange(_))) {
+            if stride_bytes == 0 {
+                let value = match op {
+                    SequenceOp::Len => count,
+                    SequenceOp::Empty => self.is_zero(count)?,
+                    SequenceOp::Capacity => capacity,
+                    _ => return Err(CodeGenError::TypeError("zero element stride".into())),
+                };
+                return self.checked_result(value, ready, status);
+            }
+            let b = &self.builder;
+            let room = b.build_not(start, "bytes_available").map_err(error)?;
+            let max = b
+                .build_int_unsigned_div(room, stride, "max_count")
+                .map_err(error)?;
+            let fits = b
+                .build_int_compare(IntPredicate::ULE, capacity, max, "size_fits")
+                .map_err(error)?;
+            let empty = b
+                .build_int_compare(IntPredicate::EQ, count, k(0), "sequence_empty")
+                .map_err(error)?;
+            let allocated = b
+                .build_int_compare(IntPredicate::NE, start, k(0), "sequence_allocated")
+                .map_err(error)?;
+            let valid = b.build_or(empty, allocated, "storage_ok").map_err(error)?;
+            let bounded = b
+                .build_int_compare(IntPredicate::ULE, count, capacity, "length_within_capacity")
+                .map_err(error)?;
+            if let Some(head) = ring {
+                let inside = b
+                    .build_int_compare(IntPredicate::ULT, head, capacity, "valid_head")
+                    .map_err(error)?;
+                let no_storage = b
+                    .build_int_compare(IntPredicate::EQ, head, k(0), "zero_head")
+                    .map_err(error)?;
+                let head_ok = b
+                    .build_or(inside, no_storage, "head_in_ring")
+                    .map_err(error)?;
+                ready = b.build_and(ready, head_ok, "ring_valid").map_err(error)?;
+            }
+            for check in [fits, valid, bounded] {
+                ready = b.build_and(ready, check, "span_valid").map_err(error)?
+            }
+        }
         let b = &self.builder;
         let index = match op {
             SequenceOp::Index(i) => i,
@@ -373,10 +412,20 @@ impl<'ctx> EbpfContext<'ctx, '_> {
             SequenceOp::Data => {
                 // A zero-length span retains its supplied pointer. An empty
                 // inline array has only placeholder storage.
-                let data = if layout.inline && layout.extent == SequenceExtent::Fixed(0) {
+                let data = if matches!(
+                    source,
+                    Memory(
+                        _,
+                        Layout::Fixed {
+                            inline: true,
+                            count: 0,
+                            ..
+                        }
+                    )
+                ) {
                     k(0)
                 } else {
-                    start.value
+                    start
                 };
                 return self.checked_result(data, ready, status);
             }
@@ -407,7 +456,7 @@ impl<'ctx> EbpfContext<'ctx, '_> {
             .build_int_mul(index, stride, "element_offset")
             .map_err(error)?;
         let value = b
-            .build_int_add(start.value, delta, "element_address")
+            .build_int_add(start, delta, "element_address")
             .map_err(error)?;
         self.checked_result(value, ready, status)
     }

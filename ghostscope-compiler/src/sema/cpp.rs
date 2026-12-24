@@ -32,7 +32,7 @@ pub(crate) fn bind_comparison<'a>(
 
 use super::{BoundStep, Inspection, SequenceOp, Step, TraversalOp};
 use ghostscope_dwarf::{
-    CppObject, HandleKind, ResolvedType, SequenceExtent, TypeInfo, TypeProjection,
+    CppObject, HandleKind, ResolvedType, SequenceLayout, TypeInfo, TypeProjection,
     TypeProjectionLayout, VariableAccessSegment,
 };
 
@@ -165,7 +165,7 @@ pub(super) fn bind_object(
             let (op, ty) = match method {
                 Some("size") => (SequenceOp::Len, integer()),
                 Some("length") if bytes => (SequenceOp::Len, integer()),
-                Some("capacity") if matches!(layout.extent, SequenceExtent::End { .. }) => {
+                Some("capacity") if matches!(layout, SequenceLayout::PointerRange(_)) => {
                     (SequenceOp::Capacity, integer())
                 }
                 Some("empty") => (SequenceOp::Empty, integer()),

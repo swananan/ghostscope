@@ -135,7 +135,7 @@ fn compile(source: &std::path::Path, binary: &std::path::Path, standard: &str) {
 
 #[tokio::test]
 async fn cpp_read_only_objects_require_verified_layouts() {
-    use ghostscope_dwarf::{CppObject, HandleKind, SequenceExtent, Traversal, ValueNestedPlan};
+    use ghostscope_dwarf::{CppObject, HandleKind, SequenceLayout, Traversal, ValueNestedPlan};
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("test.cc");
     let binary = dir.path().join("cpp");
@@ -202,9 +202,9 @@ int main(){ return demo::view[1]+*demo::owned+std::get<2>(demo::triple)+demo::ch
     assert!(
         matches!(object("triple"),Some(CppObject::Tuple(fields)) if fields.len()==3 && fields[1].resolved_type.summary.size()==8)
     );
-    for name in ["a", "view"] {
+    for (name, inline) in [("a", true), ("view", false)] {
         assert!(
-            matches!(object(name),Some(CppObject::Sequence{layout,..}) if layout.extent == SequenceExtent::Fixed(3))
+            matches!(object(name),Some(CppObject::Sequence{layout: SequenceLayout::Fixed { count: 3, inline: actual, .. }, ..}) if actual == inline)
         );
     }
     assert!(matches!(

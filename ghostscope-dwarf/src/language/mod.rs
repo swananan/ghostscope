@@ -5,31 +5,48 @@ pub(crate) mod cpp;
 pub(crate) mod rust;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SequenceExtent {
+pub enum SequenceLayout {
     /// Verified 64-bit libc++ short/long char string representation.
     LibcxxString,
-    Fixed(u64),
-    Count(u64),
+    PointerRange(crate::PointerRangeLayout),
+    /// Inline array or pointer-backed fixed-extent span.
+    Fixed {
+        data: u64,
+        inline: bool,
+        count: u64,
+        stride: u64,
+    },
+    Count {
+        data: u64,
+        length: u64,
+        stride: u64,
+    },
     Buffer {
+        data: u64,
         length: u64,
         capacity: u64,
+        stride: u64,
     },
     Ring {
+        data: u64,
         length: u64,
         start: u64,
         capacity: u64,
-    },
-    End {
-        end: u64,
-        capacity: u64,
+        stride: u64,
     },
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SequenceLayout {
-    pub data: u64,
-    pub inline: bool,
-    pub extent: SequenceExtent,
-    pub stride: u64,
+
+impl SequenceLayout {
+    pub fn stride(self) -> u64 {
+        match self {
+            Self::LibcxxString => 1,
+            Self::PointerRange(range) => range.stride,
+            Self::Fixed { stride, .. }
+            | Self::Count { stride, .. }
+            | Self::Buffer { stride, .. }
+            | Self::Ring { stride, .. } => stride,
+        }
+    }
 }
 
 use crate::{semantics::PlanError, SourceLanguage, TypeOrigin, VariableAccessSegment};

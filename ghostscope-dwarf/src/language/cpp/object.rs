@@ -18,7 +18,7 @@ pub enum HandleKind {
     Reference,
 }
 
-use crate::{SequenceExtent as Extent, SequenceLayout as Sequence};
+use crate::SequenceLayout as Sequence;
 #[derive(Debug)]
 pub enum Object {
     Handle {
@@ -127,34 +127,19 @@ pub(crate) fn describe(
             let plan = value::build(ctx, root, path, layout)?;
             let (descriptor, ptr, bytes) = match plan.capture {
                 ValueCapturePlan::PointerRange(r) => (
-                    Sequence {
-                        data: r.start,
-                        inline: false,
-                        stride: r.stride,
-                        extent: Extent::End {
-                            end: r.end,
-                            capacity: r.capacity,
-                        },
-                    },
+                    Sequence::PointerRange(r),
                     field(layout.vector_start())?,
                     false,
                 ),
-                ValueCapturePlan::LibcxxString { data } => (
-                    Sequence {
-                        data: offset(&data)?,
-                        inline: false,
-                        stride: 1,
-                        extent: Extent::LibcxxString,
-                    },
-                    data,
-                    true,
-                ),
+                ValueCapturePlan::LibcxxString { data } => {
+                    offset(&data)?;
+                    (Sequence::LibcxxString, data, true)
+                }
                 ValueCapturePlan::IndirectBytes { data, length, .. } => (
-                    Sequence {
+                    Sequence::Count {
                         data: offset(&data)?,
-                        inline: false,
                         stride: 1,
-                        extent: Extent::Count(offset(&length)?),
+                        length: offset(&length)?,
                     },
                     data,
                     true,
@@ -268,10 +253,10 @@ pub(crate) fn describe(
                 // Zero-length arrays use implementation-specific placeholder storage.
                 if count == 0 {
                     return sequence(
-                        Sequence {
+                        Sequence::Fixed {
                             data: offset(&storage)?,
                             inline: true,
-                            extent: Extent::Fixed(0),
+                            count: 0,
                             stride,
                         },
                         element,
@@ -298,11 +283,11 @@ pub(crate) fn describe(
                     return None;
                 }
                 return sequence(
-                    Sequence {
+                    Sequence::Fixed {
                         data: offset(&storage)?,
                         inline: true,
                         stride,
-                        extent: Extent::Fixed(*n),
+                        count: *n,
                     },
                     element,
                     None,
@@ -312,29 +297,34 @@ pub(crate) fn describe(
             let (ptr_field, count_field) = layout.span_fields();
             let ptr = field(ptr_field)?;
             matches_type(ctx, &check_pointer(ctx, &ptr, path)?, &element)?;
-            let extent = if let Some(count) = field(count_field) {
+            let data = offset(&ptr)?;
+            let descriptor = if let Some(count) = field(count_field) {
                 if (layout == Layout::LibcxxSpan && ctx.first_template_value(id).ok()?? != u64::MAX)
                     || !value::is_length_word(&count)
-                    || offset(&ptr)?.abs_diff(offset(&count)?) < 8
+                    || data.abs_diff(offset(&count)?) < 8
                 {
                     return None;
                 }
-                Extent::Count(offset(&count)?)
+                Sequence::Count {
+                    data,
+                    length: offset(&count)?,
+                    stride,
+                }
             } else {
                 let n = ctx.first_template_value(id).ok()??;
                 if n == u64::MAX {
                     return None;
                 }
                 n.checked_mul(stride)?;
-                Extent::Fixed(n)
+                Sequence::Fixed {
+                    data,
+                    inline: false,
+                    count: n,
+                    stride,
+                }
             };
             sequence(
-                Sequence {
-                    data: offset(&ptr)?,
-                    inline: false,
-                    extent,
-                    stride,
-                },
+                descriptor,
                 element,
                 Some(Box::new(ptr.resolved_type)),
                 false,
@@ -537,20 +527,25 @@ pub(crate) fn build(
             layout: seq,
             element,
             ..
-        } => match seq.extent {
-            Extent::Fixed(count) => Some(super::containers::plan(
+        } => match seq {
+            Sequence::Fixed {
+                data,
+                inline,
+                count,
+                stride,
+            } => Some(super::containers::plan(
                 root,
                 crate::TraversalLayout {
-                    stride: seq.stride,
+                    stride,
                     kind: crate::Traversal::Fixed {
-                        data: seq.data,
-                        inline: seq.inline,
+                        data,
+                        inline,
                         count,
                     },
                 },
                 *element,
             )),
-            Extent::Count(_) => {
+            Sequence::Count { stride, .. } => {
                 let (ptr_field, count_field) = layout.span_fields();
                 let data = project(ctx, root, path, ptr_field)?;
                 let length = project(ctx, root, path, count_field)?;
@@ -558,12 +553,12 @@ pub(crate) fn build(
                     root.clone(),
                     ValuePresentation::Sequence {
                         element_type: Box::new(element.summary.clone()),
-                        element_stride: seq.stride,
+                        element_stride: stride,
                     },
                     ValueCapturePlan::IndirectSequence {
                         data,
                         length,
-                        element_stride: seq.stride,
+                        element_stride: stride,
                     },
                 );
                 plan.sequence_element = Some(*element);

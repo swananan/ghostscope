@@ -1,5 +1,6 @@
 use super::{DynamicLvalue, DynamicTypeInfo, IndexableElementInfo};
 use crate::ebpf::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
+use crate::ebpf::pointer_range::SequenceSource;
 use crate::script::Expr;
 use ghostscope_dwarf::{
     AmbiguityReason, Availability, IndexableBase, ResolvedType, RuntimeRequirement, TypeIdentity,
@@ -101,6 +102,25 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         self.variable_materialization_to_llvm_value(&materialized, compile_context.pc_address, None)
     }
 
+    fn emit_sequence_step(
+        &mut self,
+        source: SequenceSource<'ctx>,
+        op: crate::sema::SequenceOp<Expr>,
+        status: Option<PointerValue<'ctx>>,
+    ) -> Result<(RuntimeAddress<'ctx>, bool)> {
+        use crate::sema::SequenceOp;
+        let op = match op {
+            SequenceOp::Index(i) => SequenceOp::Index(self.compile_element_offset(&i, 0, 1)?),
+            SequenceOp::Last => SequenceOp::Last,
+            SequenceOp::Len => SequenceOp::Len,
+            SequenceOp::Empty => SequenceOp::Empty,
+            SequenceOp::Capacity => SequenceOp::Capacity,
+            SequenceOp::Data => SequenceOp::Data,
+        };
+        let computed = !matches!(op, SequenceOp::Index(_) | SequenceOp::Last);
+        Ok((self.sequence_access(source, op, status)?, computed))
+    }
+
     fn emit_bound_access(
         &mut self,
         bound: crate::sema::BoundAccess,
@@ -114,15 +134,21 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         };
         // A split descriptor has no lvalue. Its two words are values, not
         // adjacent user memory. Only the first step can consume these words.
-        let mut split_length = None;
-        let mut address = if let (
-            ghostscope_dwarf::VariableLocation::Pieces(_),
-            Some(BoundStep::Sequence { layout, .. }),
-        ) = (&bound.prefix.location, bound.steps.first())
-        {
-            let (data, length) = self.split_sequence(&bound.prefix, *layout, pc, status)?;
-            split_length = Some(length);
-            data
+        let mut steps = bound.steps.into_iter().peekable();
+        let mut computed = false;
+        let split = if matches!(
+            bound.prefix.location,
+            ghostscope_dwarf::VariableLocation::Pieces(_)
+        ) {
+            steps.next_if(|step| matches!(step, BoundStep::Sequence { .. }))
+        } else {
+            None
+        };
+        let mut address = if let Some(BoundStep::Sequence { layout, op }) = split {
+            let source = self.split_sequence(&bound.prefix, layout, pc, status)?;
+            let (address, is_computed) = self.emit_sequence_step(source, op, status)?;
+            computed = is_computed;
+            address
         } else if matches!(
             bound
                 .prefix
@@ -141,8 +167,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         } else {
             self.variable_read_plan_to_runtime_address(&bound.prefix, pc, status)?
         };
-        let mut computed = false;
-        for step in bound.steps {
+        for step in steps {
             computed = false;
             let offset = match step {
                 BoundStep::LoadPointer(ty) => {
@@ -171,20 +196,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     continue;
                 }
                 BoundStep::Sequence { layout, op } => {
-                    use crate::sema::SequenceOp;
-                    let op = match op {
-                        SequenceOp::Index(i) => {
-                            SequenceOp::Index(self.compile_element_offset(&i, 0, 1)?)
-                        }
-                        SequenceOp::Last => SequenceOp::Last,
-                        SequenceOp::Len => SequenceOp::Len,
-                        SequenceOp::Empty => SequenceOp::Empty,
-                        SequenceOp::Capacity => SequenceOp::Capacity,
-                        SequenceOp::Data => SequenceOp::Data,
-                    };
-                    computed = !matches!(op, SequenceOp::Index(_) | SequenceOp::Last);
-                    address =
-                        self.sequence_access(address, layout, op, status, split_length.take())?;
+                    (address, computed) = self.emit_sequence_step(
+                        SequenceSource::Memory(address, layout),
+                        op,
+                        status,
+                    )?;
                     continue;
                 }
                 BoundStep::Variant { condition, require } => {

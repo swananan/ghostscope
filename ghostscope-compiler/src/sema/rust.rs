@@ -1,7 +1,7 @@
 //! Only bind operations that can be evaluated from DWARF without calling Rust.
 use super::{integer, BoundStep, Inspection, SequenceOp, Step};
 use ghostscope_dwarf::{
-    DwarfAnalyzer, ProjectedValueStep, ResolvedType, RustBranch, RustObject, SequenceExtent,
+    DwarfAnalyzer, ProjectedValueStep, ResolvedType, RustBranch, RustObject, SequenceLayout,
     VariableAccessSegment,
 };
 
@@ -70,16 +70,16 @@ pub(super) fn bind_object(
                 Some("is_empty") => (SequenceOp::Empty, integer()),
                 Some("capacity")
                     if matches!(
-                        layout.extent,
-                        SequenceExtent::Buffer { .. } | SequenceExtent::Ring { .. }
+                        layout,
+                        SequenceLayout::Buffer { .. } | SequenceLayout::Ring { .. }
                     ) =>
                 {
                     (SequenceOp::Capacity, integer())
                 }
-                Some("front") if matches!(layout.extent, SequenceExtent::Ring { .. }) => {
+                Some("front") if matches!(layout, SequenceLayout::Ring { .. }) => {
                     (SequenceOp::Index(crate::script::Expr::Int(0)), *element)
                 }
-                Some("back") if matches!(layout.extent, SequenceExtent::Ring { .. }) => {
+                Some("back") if matches!(layout, SequenceLayout::Ring { .. }) => {
                     (SequenceOp::Last, *element)
                 }
                 None => {
@@ -90,7 +90,7 @@ pub(super) fn bind_object(
                 }
                 _ => return Err(unsupported()),
             };
-            if layout.stride == 0 && matches!(op, SequenceOp::Index(_) | SequenceOp::Last) {
+            if layout.stride() == 0 && matches!(op, SequenceOp::Index(_) | SequenceOp::Last) {
                 return Err("zero-sized Rust elements have no readable bytes".into());
             }
             out.push(BoundStep::Sequence { layout, op });
