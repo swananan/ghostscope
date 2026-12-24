@@ -49,11 +49,8 @@ impl DwarfAnalyzer {
 
     /// Resolve the compilation-unit origin for a stable type identity.
     pub fn type_origin(&self, type_id: TypeId) -> Result<Option<TypeOrigin>> {
-        if type_id.module != type_id.die.module || type_id.cu != type_id.die.cu {
-            return Err(anyhow::anyhow!("inconsistent TypeId identity: {type_id:?}"));
-        }
-        let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
+        let module_path = self.module_path_for_id(type_id.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.die.module)
         })?;
         self.modules
             .get(module_path)
@@ -63,8 +60,8 @@ impl DwarfAnalyzer {
     }
 
     pub(super) fn qualified_type_name(&self, type_id: TypeId) -> Result<Option<String>> {
-        let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
+        let module_path = self.module_path_for_id(type_id.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.die.module)
         })?;
         self.modules
             .get(module_path)
@@ -73,8 +70,8 @@ impl DwarfAnalyzer {
     }
 
     pub(super) fn type_summary(&self, type_id: TypeId) -> Result<Option<TypeInfo>> {
-        let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
+        let module_path = self.module_path_for_id(type_id.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.die.module)
         })?;
         self.modules
             .get(module_path)
@@ -89,8 +86,8 @@ impl DwarfAnalyzer {
         variant_index: usize,
         member_index: usize,
     ) -> Result<Option<ResolvedType>> {
-        let module_path = self.module_path_for_id(current.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", current.module)
+        let module_path = self.module_path_for_id(current.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", current.die.module)
         })?;
         let type_id = self
             .modules
@@ -133,8 +130,8 @@ impl DwarfAnalyzer {
         type_id: TypeId,
         index: usize,
     ) -> Result<Option<ResolvedType>> {
-        let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
+        let module_path = self.module_path_for_id(type_id.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.die.module)
         })?;
         let parameter = self
             .modules
@@ -153,8 +150,8 @@ impl DwarfAnalyzer {
     }
 
     fn type_alignment(&self, type_id: TypeId) -> Result<Option<u64>> {
-        let module_path = self.module_path_for_id(type_id.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.module)
+        let module_path = self.module_path_for_id(type_id.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", type_id.die.module)
         })?;
         self.modules
             .get(module_path)
@@ -299,7 +296,7 @@ impl DwarfAnalyzer {
                         .layout_dwarf_id()
                         .ok_or_else(|| anyhow::anyhow!("missing C++ object type identity"))?;
                     let module = self
-                        .module_path_for_id(id.module)
+                        .module_path_for_id(id.die.module)
                         .and_then(|p| self.modules.get(p))
                         .ok_or_else(|| anyhow::anyhow!("missing C++ object module"))?;
                     let (member, ty) = module.cpp_member_layout(id, qualifier, field)?;
@@ -595,7 +592,7 @@ impl DwarfAnalyzer {
             return Ok(None);
         };
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing Rust pointer module"))?;
         let name = self.modules[path].rust_pointer_name(id)?.ok_or_else(|| {
             anyhow::anyhow!("cannot distinguish a Rust reference from a raw pointer")
@@ -1271,8 +1268,8 @@ impl DwarfAnalyzer {
         current: TypeId,
         segment: &VariableAccessSegment,
     ) -> Result<Option<TypeId>> {
-        let module_path = self.module_path_for_id(current.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", current.module)
+        let module_path = self.module_path_for_id(current.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", current.die.module)
         })?;
         self.modules
             .get(module_path)
@@ -1299,7 +1296,7 @@ impl DwarfAnalyzer {
 impl crate::language::ValueAdapterContext for DwarfAnalyzer {
     fn container_node(&self, element: TypeId, stem: &str) -> Result<Option<ResolvedType>> {
         let path = self
-            .module_path_for_id(element.module)
+            .module_path_for_id(element.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing container module"))?;
         let Some(id) = self.modules[path].container_node(element, stem)? else {
             return Ok(None);
@@ -1316,21 +1313,21 @@ impl crate::language::ValueAdapterContext for DwarfAnalyzer {
 
     fn first_template_value(&self, id: TypeId) -> Result<Option<u64>> {
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing template module"))?;
         self.modules[path].first_template_value(id)
     }
 
     fn template_type_pack(&self, id: TypeId, limit: usize) -> Result<Option<Vec<TypeId>>> {
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing template module"))?;
         self.modules[path].template_type_pack(id, limit)
     }
 
     fn tuple_heads(&self, id: TypeId) -> Result<Vec<TypeProjection>> {
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing tuple module"))?;
         self.modules[path]
             .cpp_tuple_heads(id)?
@@ -1353,11 +1350,11 @@ impl crate::language::ValueAdapterContext for DwarfAnalyzer {
 
     fn canonical_type_id(&self, id: TypeId) -> Result<Option<TypeId>> {
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing type module"))?;
         Ok(self.modules[path]
             .cpp_normalized_type(id)?
-            .map(|loc| loc.type_id(id.module)))
+            .map(|loc| loc.type_id(id.die.module)))
     }
 
     fn project_type(
@@ -1445,8 +1442,8 @@ impl crate::language::ValueAdapterContext for DwarfAnalyzer {
         lookup_names: &[&str],
         exact_qualified_name: Option<&str>,
     ) -> Result<Option<ResolvedType>> {
-        let module_path = self.module_path_for_id(anchor.module).ok_or_else(|| {
-            anyhow::anyhow!("Semantic module id {:?} is not loaded", anchor.module)
+        let module_path = self.module_path_for_id(anchor.die.module).ok_or_else(|| {
+            anyhow::anyhow!("Semantic module id {:?} is not loaded", anchor.die.module)
         })?;
         let module_data = self
             .modules
@@ -1454,7 +1451,7 @@ impl crate::language::ValueAdapterContext for DwarfAnalyzer {
             .ok_or_else(|| anyhow::anyhow!("Module {} not loaded", module_path.display()))?;
 
         for candidate in lookup_names {
-            let Some(type_id) = module_data.aggregate_type_id_by_name(anchor.module, candidate)
+            let Some(type_id) = module_data.aggregate_type_id_by_name(anchor.die.module, candidate)
             else {
                 continue;
             };

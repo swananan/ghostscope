@@ -104,7 +104,7 @@ impl DwarfAnalyzer {
     /// Return the canonical DIE, stripping cv and typedef wrappers only.
     pub fn cpp_enum_identity(&self, id: TypeId) -> Result<Option<TypeId>> {
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing enum module"))?;
         let module = &self.modules[path];
         module.cpp_enum_identity(id)
@@ -117,7 +117,7 @@ impl DwarfAnalyzer {
             return Ok(None);
         }
         let path = self
-            .module_path_for_id(id.module)
+            .module_path_for_id(id.die.module)
             .ok_or_else(|| anyhow::anyhow!("missing reference module"))?;
         let module = &self.modules[path];
         let Some((ty, summary)) = module.cpp_referent(id)? else {

@@ -88,7 +88,7 @@ impl<'ctx> EbpfContext<'ctx, '_> {
             .type_origin(id)
             .map_err(|e| CodeGenError::DwarfError(e.to_string()))?;
         let ty = ResolvedType::new(summary, TypeIdentity::Dwarf(id), origin);
-        let path = analyzer.module_path_for_id(id.module);
+        let path = analyzer.module_path_for_id(id.die.module);
         if ty
             .origin
             .as_ref()

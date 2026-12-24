@@ -393,8 +393,6 @@ mod tests {
         TypeId {
             array_dimension: 0,
             importing_cu: None,
-            module: ModuleId(1),
-            cu: CuId::primary(2),
             die: DieRef {
                 module: ModuleId(1),
                 cu: CuId::primary(2),

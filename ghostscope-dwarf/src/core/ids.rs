@@ -36,8 +36,6 @@ pub struct DieRef {
 pub struct TypeId {
     /// Consumed subranges within a single multidimensional array DIE.
     pub array_dimension: usize,
-    pub module: ModuleId,
-    pub cu: CuId,
     pub die: DieRef,
     /// Primary CU importing a supplementary type. Supplies semantic attributes
     /// omitted by the physical partial unit, without changing its DIE location.

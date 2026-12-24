@@ -157,8 +157,6 @@ mod tests {
         let module = ModuleId(1);
         let cu = CuId::primary(2);
         TypeId {
-            module,
-            cu,
             die: DieRef { module, cu, offset },
             array_dimension: 0,
             importing_cu: None,
