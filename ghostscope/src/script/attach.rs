@@ -298,14 +298,8 @@ pub(super) async fn register_attached_trace(
     config: &ghostscope_compiler::UProbeConfig,
     loader: GhostScopeLoader,
 ) -> bool {
-    session.record_backtrace_compiled_module_cookies(
-        config
-            .backtrace_module_row_ranges
-            .iter()
-            .map(|(cookie, _)| *cookie),
-    );
     let target_display = target_display(config);
-    let _registered_trace_id =
+    if let Err(error) =
         session
             .trace_manager
             .add_trace_with_id(crate::trace::manager::AddTraceParams {
@@ -330,11 +324,21 @@ pub(super) async fn register_attached_trace(
                 ),
                 address_global_index: config.resolved_address_index,
                 value_diagnostics: config.trace_context.resolved_value_diagnostics(),
-            });
+            })
+    {
+        warn!("Failed to register trace: {error}");
+        return false;
+    }
 
+    session.record_backtrace_compiled_module_cookies(
+        config
+            .backtrace_module_row_ranges
+            .iter()
+            .map(|(cookie, _)| *cookie),
+    );
     if let Err(e) = session
         .trace_manager
-        .enable_trace(config.assigned_trace_id)
+        .enable_trace(config.assigned_trace_id.get())
         .await
     {
         warn!(

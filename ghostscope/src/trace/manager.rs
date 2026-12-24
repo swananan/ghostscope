@@ -5,6 +5,7 @@ use crate::trace::actor::{
 use crate::trace::instance::{TraceInstance, TraceInstanceArgs, TracePidContext};
 use crate::trace::snapshot::{TraceSnapshot, TraceSummary};
 use anyhow::Result;
+use ghostscope_compiler::TraceId;
 use ghostscope_loader::{BacktraceUnwindRowsAppendStats, EventLossStats, GhostScopeLoader};
 use ghostscope_protocol::BacktraceUnwindRow;
 use ghostscope_protocol::ParsedTraceEvent;
@@ -45,7 +46,7 @@ pub struct TraceManager {
 /// Parameters for adding a new trace with a pre-allocated ID
 #[derive(Debug)]
 pub struct AddTraceParams {
-    pub trace_id: u32,
+    pub trace_id: TraceId,
     pub target: String,
     pub script_content: String,
     pub pc: u64,
@@ -147,30 +148,30 @@ impl TraceManager {
     }
 
     /// Add a new trace instance with a pre-allocated trace ID
-    pub fn add_trace_with_id(&mut self, params: AddTraceParams) -> u32 {
-        // Use the provided trace_id and ensure next_trace_id is updated to maintain proper ordering
-        // This prevents ID conflicts and ensures IDs only increment
-        if params.trace_id >= self.next_trace_id {
-            self.next_trace_id = params.trace_id + 1;
-        }
+    pub fn add_trace_with_id(&mut self, params: AddTraceParams) -> Result<()> {
+        let trace_id = params.trace_id.get();
+        let std::collections::hash_map::Entry::Vacant(slot) = self.traces.entry(trace_id) else {
+            anyhow::bail!("trace ID {trace_id} is already registered");
+        };
+        self.next_trace_id = self.next_trace_id.max(params.trace_id.next_cursor());
 
         // Record creation time
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.trace_created_times.insert(params.trace_id, now);
-        self.minimum_event_generations.insert(params.trace_id, 0);
+        self.trace_created_times.insert(trace_id, now);
+        self.minimum_event_generations.insert(trace_id, 0);
 
         // Create unique target key by combining target with trace_id
         // This allows multiple traces for the same target (e.g., same function/line)
-        let unique_target = format!("{}#{}", params.target, params.trace_id);
+        let unique_target = format!("{}#{}", params.target, trace_id);
 
         let actor = params.loader.map(|loader| {
             spawn_trace_actor(
                 loader,
                 TraceActorConfig {
-                    trace_id: params.trace_id,
+                    trace_id,
                     target_display: params.target_display.clone(),
                     pc: params.pc,
                     binary_path: params.binary_path.clone(),
@@ -181,7 +182,7 @@ impl TraceManager {
         });
 
         let trace_instance = TraceInstance::new(TraceInstanceArgs {
-            trace_id: params.trace_id,
+            trace_id,
             target: params.target.clone(),
             script_content: params.script_content,
             pc: params.pc,
@@ -195,15 +196,14 @@ impl TraceManager {
             value_diagnostics: params.value_diagnostics,
         });
 
-        self.traces.insert(params.trace_id, trace_instance);
-        self.target_to_trace_id
-            .insert(unique_target, params.trace_id);
+        slot.insert(trace_instance);
+        self.target_to_trace_id.insert(unique_target, trace_id);
 
         debug!(
             "Added trace {} to manager with target '{}', next_trace_id updated to {}",
-            params.trace_id, params.target, self.next_trace_id
+            trace_id, params.target, self.next_trace_id
         );
-        params.trace_id
+        Ok(())
     }
 
     /// Completely delete a trace by ID, destroying all associated resources
@@ -693,9 +693,9 @@ mod tests {
         }
     }
 
-    fn add_test_trace(manager: &mut TraceManager, trace_id: u32) {
-        manager.add_trace_with_id(AddTraceParams {
-            trace_id,
+    fn test_params(trace_id: u32) -> AddTraceParams {
+        AddTraceParams {
+            trace_id: ghostscope_compiler::TraceId::new(trace_id).unwrap(),
             target: format!("target-{trace_id}"),
             script_content: String::new(),
             pc: 0,
@@ -707,7 +707,23 @@ mod tests {
             ebpf_function_name: String::new(),
             address_global_index: None,
             value_diagnostics: Vec::new(),
-        });
+        }
+    }
+
+    #[test]
+    fn duplicate_registration_preserves_the_original_trace() {
+        let mut manager = TraceManager::new();
+        add_test_trace(&mut manager, 7);
+        let mut duplicate = test_params(7);
+        duplicate.target = "replacement".into();
+        assert!(manager.add_trace_with_id(duplicate).is_err());
+        assert_eq!(manager.traces[&7].target, "target-7");
+        assert!(manager.traces[&7].is_enabled);
+        assert_eq!(manager.get_next_trace_id(), 8);
+    }
+
+    fn add_test_trace(manager: &mut TraceManager, trace_id: u32) {
+        manager.add_trace_with_id(test_params(trace_id)).unwrap();
         manager
             .traces
             .get_mut(&trace_id)

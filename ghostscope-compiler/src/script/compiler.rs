@@ -33,6 +33,45 @@ fn selected_addresses<T>(
         .map(move |(i, address)| (first.saturating_add(i), address)))
 }
 
+/// An assigned trace ID always has a representable successor. The final u32
+/// is reserved for the exhausted allocator cursor, as in the bundle format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TraceId(u32);
+
+impl TraceId {
+    pub fn new(id: u32) -> Option<Self> {
+        id.checked_add(1).map(|_| Self(id))
+    }
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+
+    pub fn next_cursor(self) -> u32 {
+        self.0 + 1
+    }
+}
+
+impl std::fmt::Display for TraceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Debug)]
+struct TraceIdAllocator {
+    next: u32,
+}
+
+impl TraceIdAllocator {
+    fn allocate(&mut self) -> Result<TraceId, CompileError> {
+        let id = TraceId::new(self.next)
+            .ok_or_else(|| CompileError::Other("trace ID space exhausted".into()))?;
+        self.next = id.next_cursor();
+        Ok(id)
+    }
+}
+
 /// Resolved target information from DWARF queries
 #[derive(Debug, Clone)]
 pub struct ResolvedTarget {
@@ -71,7 +110,7 @@ pub struct UProbeConfig {
     pub ebpf_function_name: String,
 
     /// Trace ID assigned by compiler (starts from starting_trace_id and increments)
-    pub assigned_trace_id: u32,
+    pub assigned_trace_id: TraceId,
 
     /// Trace context containing all strings, types, and variable names used in this uprobe
     pub trace_context: ghostscope_protocol::TraceContext,
@@ -144,7 +183,7 @@ pub struct AstCompiler<'a> {
     uprobe_configs: Vec<UProbeConfig>,
     failed_targets: Vec<FailedTarget>, // Track failed compilation attempts
     binary_path_hint: Option<String>,
-    current_trace_id: u32, // Current trace_id counter (increments for each uprobe)
+    trace_ids: TraceIdAllocator,
     compile_options: crate::CompileOptions, // Compilation options (save + eBPF map config)
 }
 
@@ -160,7 +199,9 @@ impl<'a> AstCompiler<'a> {
             uprobe_configs: Vec::new(),
             failed_targets: Vec::new(),
             binary_path_hint,
-            current_trace_id: starting_trace_id,
+            trace_ids: TraceIdAllocator {
+                next: starting_trace_id,
+            },
             compile_options,
         }
     }
@@ -310,7 +351,7 @@ impl<'a> AstCompiler<'a> {
             failed_targets: std::mem::take(&mut self.failed_targets),
             trace_count,
             target_info,
-            next_available_trace_id: self.current_trace_id,
+            next_available_trace_id: self.trace_ids.next,
         })
     }
 
@@ -714,8 +755,8 @@ impl<'a> AstCompiler<'a> {
         let context = Context::create();
 
         // Allocate trace_id for this uprobe
-        let assigned_trace_id = self.current_trace_id;
-        self.current_trace_id += 1;
+        let id = self.trace_ids.allocate()?;
+        let assigned_trace_id = id.get();
 
         // Generate unified eBPF function name using the assigned trace_id
         let ebpf_function_name = self.generate_unified_function_name(target, assigned_trace_id);
@@ -803,7 +844,7 @@ impl<'a> AstCompiler<'a> {
             target_pid: pid,
             ebpf_bytecode,
             ebpf_function_name,
-            assigned_trace_id,
+            assigned_trace_id: id,
             trace_context,
             backtrace_unwind_rows: codegen.backtrace_unwind_rows.clone(),
             backtrace_module_row_ranges: codegen
@@ -1052,6 +1093,16 @@ impl<'a> AstCompiler<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_ids_never_wrap_or_issue_the_exhausted_cursor() {
+        let mut ids = TraceIdAllocator { next: u32::MAX - 1 };
+        assert_eq!(ids.allocate().unwrap().get(), u32::MAX - 1);
+        assert!(ids.allocate().is_err());
+        assert_eq!(ids.next, u32::MAX);
+        assert!(ids.allocate().is_err());
+        assert_eq!(TraceId::new(0).unwrap().get(), 0);
+    }
 
     #[test]
     fn address_selection_preserves_global_indices_and_rejects_out_of_range() {
