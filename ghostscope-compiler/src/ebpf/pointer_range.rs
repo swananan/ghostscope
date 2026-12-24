@@ -229,8 +229,7 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         &mut self,
         base: RuntimeAddress<'ctx>,
         layout: ghostscope_dwarf::SequenceLayout,
-        op: crate::sema::SequenceOp,
-        index: Option<IntValue<'ctx>>,
+        op: crate::sema::SequenceOp<IntValue<'ctx>>,
         status: Option<PointerValue<'ctx>>,
         split_length: Option<IntValue<'ctx>>,
     ) -> Result<RuntimeAddress<'ctx>> {
@@ -365,49 +364,51 @@ impl<'ctx> EbpfContext<'ctx, '_> {
             }
         };
         let b = &self.builder;
-        let value = match op {
-            SequenceOp::Index(_) | SequenceOp::Last => {
-                let index = if let Some(i) = index {
-                    i
+        let index = match op {
+            SequenceOp::Index(i) => i,
+            SequenceOp::Last => b.build_int_sub(count, k(1), "last_index").map_err(error)?,
+            SequenceOp::Empty => return self.checked_result(self.is_zero(count)?, ready, status),
+            SequenceOp::Len => return self.checked_result(count, ready, status),
+            SequenceOp::Capacity => return self.checked_result(capacity, ready, status),
+            SequenceOp::Data => {
+                // A zero-length span retains its supplied pointer. An empty
+                // inline array has only placeholder storage.
+                let data = if layout.inline && layout.extent == SequenceExtent::Fixed(0) {
+                    k(0)
                 } else {
-                    b.build_int_sub(count, k(1), "last_index").map_err(error)?
+                    start.value
                 };
-                let within = b
-                    .build_int_compare(IntPredicate::ULT, index, count, "in_bounds")
-                    .map_err(error)?;
-                ready = b.build_and(ready, within, "element_ok").map_err(error)?;
-                let index = if let Some(head) = ring {
-                    // Subtract before wrapping to avoid overflow in head + index.
-                    let until_end = b
-                        .build_int_sub(capacity, head, "before_wrap")
-                        .map_err(error)?;
-                    let wraps = b
-                        .build_int_compare(IntPredicate::UGE, index, until_end, "wraps")
-                        .map_err(error)?;
-                    let wrapped = b
-                        .build_int_sub(index, until_end, "wrapped")
-                        .map_err(error)?;
-                    let direct = b.build_int_add(head, index, "direct").map_err(error)?;
-                    b.build_select(wraps, wrapped, direct, "ring_index")
-                        .map_err(error)?
-                        .into_int_value()
-                } else {
-                    index
-                };
-                let delta = b
-                    .build_int_mul(index, stride, "element_offset")
-                    .map_err(error)?;
-                b.build_int_add(start.value, delta, "element_address")
-                    .map_err(error)?
+                return self.checked_result(data, ready, status);
             }
-            SequenceOp::Empty => self.is_zero(count)?,
-            SequenceOp::Len => count,
-            // Zero-sized inline arrays have only placeholder storage. A
-            // zero-length span, in contrast, retains its supplied pointer.
-            SequenceOp::Data if layout.inline && layout.extent == SequenceExtent::Fixed(0) => k(0),
-            SequenceOp::Data => start.value,
-            SequenceOp::Capacity => capacity,
         };
+        let within = b
+            .build_int_compare(IntPredicate::ULT, index, count, "in_bounds")
+            .map_err(error)?;
+        ready = b.build_and(ready, within, "element_ok").map_err(error)?;
+        let index = if let Some(head) = ring {
+            // Subtract before wrapping to avoid overflow in head + index.
+            let until_end = b
+                .build_int_sub(capacity, head, "before_wrap")
+                .map_err(error)?;
+            let wraps = b
+                .build_int_compare(IntPredicate::UGE, index, until_end, "wraps")
+                .map_err(error)?;
+            let wrapped = b
+                .build_int_sub(index, until_end, "wrapped")
+                .map_err(error)?;
+            let direct = b.build_int_add(head, index, "direct").map_err(error)?;
+            b.build_select(wraps, wrapped, direct, "ring_index")
+                .map_err(error)?
+                .into_int_value()
+        } else {
+            index
+        };
+        let delta = b
+            .build_int_mul(index, stride, "element_offset")
+            .map_err(error)?;
+        let value = b
+            .build_int_add(start.value, delta, "element_address")
+            .map_err(error)?;
         self.checked_result(value, ready, status)
     }
 

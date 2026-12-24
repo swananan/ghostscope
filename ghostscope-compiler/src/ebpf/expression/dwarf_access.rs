@@ -157,30 +157,34 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     continue;
                 }
                 BoundStep::Traversal { layout, op } => {
-                    use crate::sema::SequenceOp;
-                    let index = match &op {
-                        SequenceOp::Index(i) => Some(self.compile_element_offset(i, 0, 1)?),
-                        _ => None,
+                    use crate::sema::TraversalOp;
+                    let op = match op {
+                        TraversalOp::Index(i) => {
+                            TraversalOp::Index(self.compile_element_offset(&i, 0, 1)?)
+                        }
+                        TraversalOp::Last => TraversalOp::Last,
+                        TraversalOp::Len => TraversalOp::Len,
+                        TraversalOp::Empty => TraversalOp::Empty,
                     };
-                    computed = matches!(op, SequenceOp::Len | SequenceOp::Empty);
-                    address = self.traversal_access(address, layout, op, index, status)?;
+                    computed = matches!(op, TraversalOp::Len | TraversalOp::Empty);
+                    address = self.traversal_access(address, layout, op, status)?;
                     continue;
                 }
                 BoundStep::Sequence { layout, op } => {
                     use crate::sema::SequenceOp;
-                    let index = match &op {
-                        SequenceOp::Index(i) => Some(self.compile_element_offset(i, 0, 1)?),
-                        _ => None,
+                    let op = match op {
+                        SequenceOp::Index(i) => {
+                            SequenceOp::Index(self.compile_element_offset(&i, 0, 1)?)
+                        }
+                        SequenceOp::Last => SequenceOp::Last,
+                        SequenceOp::Len => SequenceOp::Len,
+                        SequenceOp::Empty => SequenceOp::Empty,
+                        SequenceOp::Capacity => SequenceOp::Capacity,
+                        SequenceOp::Data => SequenceOp::Data,
                     };
                     computed = !matches!(op, SequenceOp::Index(_) | SequenceOp::Last);
-                    address = self.sequence_access(
-                        address,
-                        layout,
-                        op,
-                        index,
-                        status,
-                        split_length.take(),
-                    )?;
+                    address =
+                        self.sequence_access(address, layout, op, status, split_length.take())?;
                     continue;
                 }
                 BoundStep::Variant { condition, require } => {
