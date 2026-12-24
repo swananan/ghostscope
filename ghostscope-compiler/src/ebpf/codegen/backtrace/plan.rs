@@ -43,6 +43,27 @@ struct RuntimeBacktraceUnwindPlan {
 }
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
+    pub(crate) fn take_backtrace_config(
+        &mut self,
+        statements: &[Statement],
+    ) -> std::result::Result<Option<crate::script::BacktraceConfig>, crate::CompileError> {
+        if !statements_have_backtrace(statements) {
+            return Ok(None);
+        }
+        let ranges = self
+            .backtrace_module_row_ranges
+            .drain(..)
+            .map(|entry| (entry.cookie, entry.range))
+            .collect();
+        Ok(Some(crate::script::BacktraceConfig {
+            rows: crate::script::UnwindRows::new(
+                std::mem::take(&mut self.backtrace_unwind_rows),
+                ranges,
+            )?,
+            tail_call_program: self.backtrace_tail_call_program(),
+        }))
+    }
+
     pub(crate) fn prepare_backtrace_unwind_rows(&mut self, statements: &[Statement]) {
         let prepared = self.plan_backtrace_unwind_rows(statements);
         self.backtrace_unwind_rows = prepared.rows;

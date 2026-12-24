@@ -120,11 +120,16 @@ pub(super) async fn create_and_attach_loader(
         )));
     }
 
-    let share_backtrace_cfi_maps = !config.backtrace_module_row_ranges.is_empty();
+    let (rows, ranges) = config
+        .backtrace
+        .as_ref()
+        .map(|bt| bt.rows.as_slices())
+        .unwrap_or_default();
+    let share_backtrace_cfi_maps = !ranges.is_empty();
     if share_backtrace_cfi_maps {
         let unwind_row_entries = compile_options
             .backtrace_unwind_rows_max_entries
-            .max(config.backtrace_unwind_rows.len() as u32)
+            .max(rows.len() as u32)
             .max(1);
         let module_entries = u32::try_from(compile_options.proc_module_offsets_max_entries)
             .unwrap_or(u32::MAX)
@@ -185,23 +190,22 @@ pub(super) async fn create_and_attach_loader(
         config.trace_context.variable_name_count()
     );
     loader.set_trace_context(config.trace_context.clone());
-    loader
-        .populate_backtrace_unwind_rows_and_module_row_ranges(
-            &config.backtrace_unwind_rows,
-            &config.backtrace_module_row_ranges,
-        )
-        .context("Failed to populate DWARF backtrace unwind rows")?;
-    session
-        .seed_backtrace_runtime_rows(&mut loader)
-        .context("Failed to seed completed runtime backtrace modules")?;
-    loader
-        .register_backtrace_tail_call_program(
-            config
-                .backtrace_tail_call_program
-                .as_ref()
-                .map(|program| program.step_program_name.as_str()),
-        )
-        .context("Failed to register bt tail-call program")?;
+    if let Some(backtrace) = &config.backtrace {
+        loader
+            .populate_backtrace_unwind_rows_and_module_row_ranges(rows, ranges)
+            .context("Failed to populate DWARF backtrace unwind rows")?;
+        session
+            .seed_backtrace_runtime_rows(&mut loader)
+            .context("Failed to seed completed runtime backtrace modules")?;
+        loader
+            .register_backtrace_tail_call_program(
+                backtrace
+                    .tail_call_program
+                    .as_ref()
+                    .map(|program| program.step_program_name.as_str()),
+            )
+            .context("Failed to register bt tail-call program")?;
+    }
 
     if attach_pid.is_none() {
         let (prefilled, entries) = {
@@ -315,7 +319,7 @@ pub(super) async fn register_attached_trace(
                     proc_pid: session.proc_pid(),
                 },
                 loader: Some(loader),
-                supports_backtrace_runtime_updates: config.uses_backtrace,
+                supports_backtrace_runtime_updates: config.backtrace.is_some(),
                 ebpf_function_name: format!(
                     "gs_{}_{}_{}",
                     session.host_pid().unwrap_or(0),
@@ -330,12 +334,10 @@ pub(super) async fn register_attached_trace(
         return false;
     }
 
-    session.record_backtrace_compiled_module_cookies(
-        config
-            .backtrace_module_row_ranges
-            .iter()
-            .map(|(cookie, _)| *cookie),
-    );
+    if let Some(backtrace) = &config.backtrace {
+        let (_, ranges) = backtrace.rows.as_slices();
+        session.record_backtrace_compiled_module_cookies(ranges.iter().map(|(cookie, _)| *cookie));
+    }
     if let Err(e) = session
         .trace_manager
         .enable_trace(config.assigned_trace_id.get())
