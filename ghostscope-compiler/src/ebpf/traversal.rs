@@ -1,6 +1,6 @@
 //! Bounded sequence operations on pointer tables and linked storage.
 use super::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
-use crate::sema::SequenceOp;
+use crate::sema::TraversalOp;
 use ghostscope_dwarf::{MemoryAccessSize, Traversal, TraversalLayout};
 use inkwell::{
     values::{IntValue, PointerValue},
@@ -266,32 +266,26 @@ impl<'ctx> EbpfContext<'ctx, '_> {
         &mut self,
         base: RuntimeAddress<'ctx>,
         layout: TraversalLayout,
-        op: SequenceOp,
-        index: Option<IntValue<'ctx>>,
+        op: TraversalOp<IntValue<'ctx>>,
         status: Option<PointerValue<'ctx>>,
     ) -> Result<RuntimeAddress<'ctx>> {
         let window = self.traversal_window(base, layout, status)?;
         let value = match op {
-            SequenceOp::Len => window.count,
-            SequenceOp::Empty => self.is_zero(window.count)?,
-            SequenceOp::Last | SequenceOp::Index(_) => {
-                let idx = match index {
-                    Some(i) => i,
-                    None => self
-                        .builder
-                        .build_int_sub(
-                            window.count,
-                            self.context.i64_type().const_int(1, false),
-                            "last",
-                        )
-                        .map_err(err)?,
-                };
-                return self.block_address(&window, idx, layout.stride, status);
+            TraversalOp::Len => window.count,
+            TraversalOp::Empty => self.is_zero(window.count)?,
+            TraversalOp::Index(index) => {
+                return self.block_address(&window, index, layout.stride, status)
             }
-            _ => {
-                return Err(CodeGenError::TypeError(
-                    "unsupported segmented operation".into(),
-                ))
+            TraversalOp::Last => {
+                let index = self
+                    .builder
+                    .build_int_sub(
+                        window.count,
+                        self.context.i64_type().const_int(1, false),
+                        "last",
+                    )
+                    .map_err(err)?;
+                return self.block_address(&window, index, layout.stride, status);
             }
         };
         self.checked_result(value, window.valid, status)

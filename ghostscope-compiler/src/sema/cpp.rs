@@ -30,7 +30,7 @@ pub(crate) fn bind_comparison<'a>(
     }
 }
 
-use super::{BoundStep, Inspection, SequenceOp, Step};
+use super::{BoundStep, Inspection, SequenceOp, Step, TraversalOp};
 use ghostscope_dwarf::{
     CppObject, HandleKind, ResolvedType, SequenceExtent, TypeInfo, TypeProjection,
     TypeProjectionLayout, VariableAccessSegment,
@@ -141,15 +141,15 @@ pub(super) fn bind_object(
         CppObject::Traversal(layout, element) => {
             let random = matches!(layout.kind, ghostscope_dwarf::Traversal::Blocks { .. });
             let (op, result) = match method {
-                Some("size") => (SequenceOp::Len, integer()),
-                Some("empty") => (SequenceOp::Empty, integer()),
-                Some("front") if random => (SequenceOp::Index(Expr::Int(0)), *element),
-                Some("back") if random => (SequenceOp::Last, *element),
+                Some("size") => (TraversalOp::Len, integer()),
+                Some("empty") => (TraversalOp::Empty, integer()),
+                Some("front") if random => (TraversalOp::Index(Expr::Int(0)), *element),
+                Some("back") if random => (TraversalOp::Last, *element),
                 None if random => {
                     let Step::Index(i) = step else {
                         return Err(unsupported());
                     };
-                    (SequenceOp::Index(i), *element)
+                    (TraversalOp::Index(i), *element)
                 }
                 _ => return Err(unsupported()),
             };

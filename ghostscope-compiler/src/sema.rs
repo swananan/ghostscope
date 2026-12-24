@@ -179,11 +179,11 @@ pub(crate) enum BoundStep {
     },
     Traversal {
         layout: ghostscope_dwarf::TraversalLayout,
-        op: SequenceOp,
+        op: TraversalOp<Expr>,
     },
     Sequence {
         layout: ghostscope_dwarf::SequenceLayout,
-        op: SequenceOp,
+        op: SequenceOp<Expr>,
     },
     Variant {
         condition: Box<ghostscope_dwarf::ValueNestedVariantCondition>,
@@ -194,14 +194,24 @@ pub(crate) enum BoundStep {
     Inspect(Inspection),
 }
 
-pub(crate) enum SequenceOp {
-    Index(Expr),
+/// The index is an expression during binding and an integer value after lowering.
+pub(crate) enum SequenceOp<I> {
+    Index(I),
     Last,
     Len,
     Capacity,
     Empty,
     Data,
 }
+
+/// Segmented storage exposes neither a contiguous data pointer nor capacity.
+pub(crate) enum TraversalOp<I> {
+    Index(I),
+    Last,
+    Len,
+    Empty,
+}
+
 pub(crate) enum Inspection {
     Pointer(u64),
     Flag(u64),
