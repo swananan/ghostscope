@@ -97,11 +97,15 @@ pub struct FormatTemplate {
 /// index and released with the parser, rather than retained in a global cache.
 #[derive(Default)]
 pub(crate) struct FormatTemplateCache {
-    entries: HashMap<u16, (String, FormatTemplate)>,
+    entries: HashMap<crate::StringIndex, (String, FormatTemplate)>,
 }
 
 impl FormatTemplateCache {
-    pub(crate) fn get_or_parse(&mut self, index: u16, source: &str) -> &FormatTemplate {
+    pub(crate) fn get_or_parse(
+        &mut self,
+        index: crate::StringIndex,
+        source: &str,
+    ) -> &FormatTemplate {
         let entry = self
             .entries
             .entry(index)

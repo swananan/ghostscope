@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 
-use crate::trace_context::TraceContext;
+use crate::trace_context::{StringIndex, TraceContext, TypeIndex, VariableNameIndex};
 use crate::trace_event::{
     VariableStatus, VARIABLE_READ_ERROR_PAYLOAD_ADDR_OFFSET,
     VARIABLE_READ_ERROR_PAYLOAD_ERRNO_OFFSET, VARIABLE_READ_ERROR_PAYLOAD_LEN,
@@ -49,8 +49,8 @@ struct NestedHashTableContext<'a> {
 /// Payload bytes borrow the parser input; invalid UTF-8 access paths are repaired.
 #[derive(Debug, Clone)]
 pub struct ParsedComplexVariable<'a> {
-    pub var_name_index: u16,
-    pub type_index: u16,
+    pub var_name_index: VariableNameIndex,
+    pub type_index: TypeIndex,
     pub access_path: Cow<'a, str>,
     pub status: u8, // 0 OK; non-zero means error payload in data
     pub data: &'a [u8],
@@ -74,7 +74,7 @@ pub struct FormatPrinter;
 impl FormatPrinter {
     /// Format printer for converting PrintComplexFormat data to formatted strings
     pub fn format_complex_print_data(
-        format_string_index: u16,
+        format_string_index: StringIndex,
         complex_variables: &[ParsedComplexVariable<'_>],
         trace_context: &TraceContext,
     ) -> String {
@@ -548,8 +548,8 @@ impl FormatPrinter {
 
     /// Format a complex variable with full DWARF type information
     pub fn format_complex_variable(
-        var_name_index: u16,
-        type_index: u16,
+        var_name_index: VariableNameIndex,
+        type_index: TypeIndex,
         access_path: &str,
         data: &[u8],
         trace_context: &TraceContext,
@@ -575,8 +575,8 @@ impl FormatPrinter {
 
     /// Status-aware complex variable formatting
     pub fn format_complex_variable_with_status(
-        var_name_index: u16,
-        type_index: u16,
+        var_name_index: VariableNameIndex,
+        type_index: TypeIndex,
         access_path: &str,
         data: &[u8],
         status: u8,
@@ -649,8 +649,8 @@ impl FormatPrinter {
     }
 
     fn format_complex_variable_status_impl(
-        var_name_index: u16,
-        type_index: u16,
+        var_name_index: VariableNameIndex,
+        type_index: TypeIndex,
         access_path: &str,
         data: &[u8],
         status: u8,

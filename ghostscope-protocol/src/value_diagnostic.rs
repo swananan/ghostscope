@@ -92,7 +92,7 @@ impl ValueDiagnostic {
 /// semantic printing from explicit memory formats of the same expression.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceValueDiagnostic {
-    pub variable_index: u16,
-    pub type_index: u16,
+    pub variable_index: crate::VariableNameIndex,
+    pub type_index: crate::TypeIndex,
     pub diagnostic: ValueDiagnostic,
 }

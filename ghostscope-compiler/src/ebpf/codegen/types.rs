@@ -3,7 +3,10 @@ use super::*;
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Resolve variable with correct priority: script variables first, then DWARF variables
     /// This method is copied from protocol.rs to maintain functionality
-    pub fn resolve_variable_with_priority(&mut self, var_name: &str) -> Result<(u16, TypeKind)> {
+    pub fn resolve_variable_with_priority(
+        &mut self,
+        var_name: &str,
+    ) -> Result<(VariableNameIndex, TypeKind)> {
         info!("Resolving variable '{}' with correct priority", var_name);
 
         // Step 1: Check if it's a script-defined variable first
@@ -149,7 +152,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
     }
 
-    pub(super) fn add_synthesized_type_index_for_kind(&mut self, kind: TypeKind) -> Result<u16> {
+    pub(super) fn add_synthesized_type_index_for_kind(
+        &mut self,
+        kind: TypeKind,
+    ) -> Result<TypeIndex> {
         let ti = self.synthesize_typeinfo_for_typekind(kind);
         Ok(self.trace_context.add_type(ti)?)
     }

@@ -589,7 +589,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     fn write_complex_format_instruction_header(
         &mut self,
         buffer: PointerValue<'ctx>,
-        format_string_index: u16,
+        format_string_index: StringIndex,
         arg_count: u8,
         inst_data_size: usize,
     ) -> Result<PointerValue<'ctx>> {
@@ -662,7 +662,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let fsi_val = self
             .context
             .i16_type()
-            .const_int(format_string_index as u64, false);
+            .const_int(format_string_index.get() as u64, false);
         self.builder
             .build_store(fsi_ptr, fsi_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store fsi: {e}")))?;
@@ -724,7 +724,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 vni_cast,
                 self.context
                     .i16_type()
-                    .const_int(arg.var_name_index as u64, false),
+                    .const_int(arg.var_name_index.get() as u64, false),
             )
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store vni: {e}")))?;
 
@@ -755,7 +755,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 ti_cast,
                 self.context
                     .i16_type()
-                    .const_int(arg.type_index as u64, false),
+                    .const_int(arg.type_index.get() as u64, false),
             )
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store ti: {e}")))?;
 
@@ -2393,7 +2393,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Generate eBPF code for PrintComplexFormat instruction with runtime reads for variables
     pub(super) fn generate_print_complex_format_instruction(
         &mut self,
-        format_string_index: u16,
+        format_string_index: StringIndex,
         complex_args: &[ComplexArg<'ctx>],
     ) -> Result<()> {
         let layout = plan_complex_format_layout(
@@ -2440,8 +2440,8 @@ mod complex_format_layout_tests {
 
     fn immediate_arg<'ctx>(bytes: &[u8], access_path: Vec<u8>) -> ComplexArg<'ctx> {
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path,
             data_len: bytes.len(),
             source: ComplexArgSource::ImmediateBytes {
@@ -2452,8 +2452,8 @@ mod complex_format_layout_tests {
 
     fn dynamic_memdump_arg<'ctx>(context: &'ctx Context, max_len: usize) -> ComplexArg<'ctx> {
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path: Vec::new(),
             data_len: max_len,
             source: ComplexArgSource::MemDumpDynamic {
@@ -2466,8 +2466,8 @@ mod complex_format_layout_tests {
 
     fn indirect_bytes_arg<'ctx>(context: &'ctx Context, max_len: usize) -> ComplexArg<'ctx> {
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path: Vec::new(),
             data_len: ghostscope_protocol::INDIRECT_BYTES_LENGTH_PREFIX_SIZE + max_len,
             source: ComplexArgSource::IndirectBytes {
@@ -2489,8 +2489,8 @@ mod complex_format_layout_tests {
         max_len: usize,
     ) -> ComplexArg<'ctx> {
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path: Vec::new(),
             data_len: ghostscope_protocol::INDIRECT_SEQUENCE_HEADER_SIZE + max_len,
             source: ComplexArgSource::IndirectSequence {
@@ -2514,8 +2514,8 @@ mod complex_format_layout_tests {
         max_len: usize,
     ) -> ComplexArg<'ctx> {
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path: Vec::new(),
             data_len: ghostscope_protocol::INDIRECT_SEQUENCE_HEADER_SIZE + max_len,
             source: ComplexArgSource::IndirectRingSequence {
@@ -2551,8 +2551,8 @@ mod complex_format_layout_tests {
             children: NestedValueChildrenSource::None,
         };
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path: Vec::new(),
             data_len: total_len,
             source: ComplexArgSource::NestedValue {
@@ -2613,8 +2613,8 @@ mod complex_format_layout_tests {
         max_len: usize,
     ) -> ComplexArg<'ctx> {
         ComplexArg {
-            var_name_index: 0,
-            type_index: 0,
+            var_name_index: VariableNameIndex::from_wire(0),
+            type_index: TypeIndex::from_wire(0),
             access_path: Vec::new(),
             data_len: ghostscope_protocol::HASH_TABLE_HEADER_SIZE + max_len,
             source: ComplexArgSource::IndirectHashTable {
