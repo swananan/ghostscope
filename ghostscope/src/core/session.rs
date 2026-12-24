@@ -257,7 +257,7 @@ fn prepare_backtrace_runtime_module(
     budget: &RuntimeBacktraceLoadBudget,
 ) -> BacktraceRuntimePreparedOutcome {
     let discovery_deadline = Instant::now() + BACKTRACE_RUNTIME_MODULE_DISCOVERY_GRACE;
-    let mut resolved = loop {
+    let (resolved, probe) = loop {
         if budget.check().is_err() {
             return BacktraceRuntimePreparedOutcome::TimedOut {
                 attempted_cookie: None,
@@ -283,7 +283,9 @@ fn prepare_backtrace_runtime_module(
             }
         };
         match resolution {
-            BacktraceRuntimeModuleResolution::Resolved(resolved) => break resolved,
+            BacktraceRuntimeModuleResolution::Resolved { snapshot, probe } => {
+                break (snapshot, probe)
+            }
             BacktraceRuntimeModuleResolution::IdentityChanged => {
                 return BacktraceRuntimePreparedOutcome::ModuleNotFound;
             }
@@ -339,10 +341,7 @@ fn prepare_backtrace_runtime_module(
     );
     match ghostscope_dwarf::load_runtime_backtrace_metadata(
         resolved.module.module_path.clone(),
-        *resolved
-            .probe
-            .take()
-            .expect("resolution retained a validated ELF mapping"),
+        *probe,
         max_unwind_rows,
         budget,
     ) {
@@ -1840,7 +1839,6 @@ mod tests {
                     size: 0x100,
                 },
                 entries: Vec::new(),
-                probe: None,
             },
             runtime_symbols: vec![ghostscope_dwarf::RuntimeTextSymbol {
                 name: "late_symbol".into(),
@@ -1931,7 +1929,6 @@ mod tests {
                 size: 0x100,
             },
             entries: vec![entry(2)],
-            probe: None,
         };
         let timeout = Duration::from_secs(2);
         let handle = tokio::spawn(async move {
