@@ -1,6 +1,7 @@
 use crate::ebpf::context::CompileTimeContext;
 use crate::script::ast::{Program, Statement, TracePattern};
 use crate::CompileError;
+use std::num::NonZeroUsize;
 // BinaryAnalyzer is now internal to ghostscope-binary, use DwarfAnalyzer instead
 use ghostscope_dwarf::ModuleDefaultPolicy;
 use ghostscope_process::module_probe::FileOffset;
@@ -10,6 +11,27 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use tracing::{debug, error, info, warn};
+
+/// Keep the original 1-based index when compiling a single address.
+fn selected_addresses<T>(
+    addresses: &[T],
+    selected: Option<NonZeroUsize>,
+    out_of_range: impl FnOnce(NonZeroUsize) -> CompileError,
+) -> Result<impl Iterator<Item = (NonZeroUsize, &T)>, CompileError> {
+    let (first, addresses) = match selected {
+        Some(index) => {
+            let address = addresses
+                .get(index.get() - 1)
+                .ok_or_else(|| out_of_range(index))?;
+            (index, std::slice::from_ref(address))
+        }
+        None => (NonZeroUsize::MIN, addresses),
+    };
+    Ok(addresses
+        .iter()
+        .enumerate()
+        .map(move |(i, address)| (first.saturating_add(i), address)))
+}
 
 /// Resolved target information from DWARF queries
 #[derive(Debug, Clone)]
@@ -67,7 +89,7 @@ pub struct UProbeConfig {
     pub uses_backtrace: bool,
 
     /// Global 1-based index of this address within the resolved target list (if applicable)
-    pub resolved_address_index: Option<usize>,
+    pub resolved_address_index: Option<NonZeroUsize>,
 }
 
 /// Compilation result containing all uprobe configurations
@@ -376,28 +398,18 @@ impl<'a> AstCompiler<'a> {
                     index
                 );
 
-                // Validate optional single-index selection (1-based)
-                if let Some(idx) = self.compile_options.selected_index {
-                    if idx == 0 || idx > module_addresses.len() {
-                        return Err(CompileError::Other(format!(
-                            "Selected index {idx} is out of range for {file_path}:{line_number} (valid 1..={}). Use 'info' to view indices.",
-                            module_addresses.len()
-                        )));
-                    }
-                }
-
-                // Optional single-index filter (1-based); otherwise process all
                 let mut successful_addresses = 0;
                 let mut failed_addresses = 0;
-                // Iterate with indices (1-based) so we can propagate the global address index
-                let iterator: Box<dyn Iterator<Item = (usize, &ghostscope_dwarf::ModuleAddress)>> =
-                    if let Some(idx) = self.compile_options.selected_index {
-                        let i = idx - 1; // safe due to validation above
-                        Box::new(std::iter::once((idx, &module_addresses[i])))
-                    } else {
-                        Box::new(module_addresses.iter().enumerate().map(|(i, m)| (i + 1, m)))
-                    };
-
+                let iterator = selected_addresses(
+                    &module_addresses,
+                    self.compile_options.selected_index,
+                    |idx| {
+                        CompileError::Other(format!(
+                            "Selected index {idx} is out of range for {file_path}:{line_number} (valid 1..={}). Use 'info' to view indices.",
+                            module_addresses.len()
+                        ))
+                    },
+                )?;
                 for (global_idx, module_address) in iterator {
                     // Convert DWARF PC (vaddr) to ELF file offset for uprobe
                     let file_off = self.process_analyzer.as_ref().and_then(|an| {
@@ -471,7 +483,21 @@ impl<'a> AstCompiler<'a> {
                 }
                 Ok(())
             }
-            TracePattern::Address(addr) => {
+            TracePattern::Address(address) | TracePattern::AddressInModule { address, .. } => {
+                let (module_spec, target_name) =
+                    if let TracePattern::AddressInModule { module, .. } = pattern {
+                        (Some(module.as_str()), format!("{module}:0x{address:x}"))
+                    } else {
+                        (None, format!("0x{address:x}"))
+                    };
+                // An explicit PC has exactly one candidate. Preserve an explicit
+                // selection for saved traces without inventing one for bare PCs.
+                let selected = self.compile_options.selected_index;
+                if let Some(index) = selected.filter(|index| index.get() != 1) {
+                    return Err(CompileError::Other(format!(
+                        "Selected index {index} is out of range for address '{target_name}' (valid 1..=1)."
+                    )));
+                }
                 let analyzer = self.process_analyzer.ok_or_else(|| {
                     CompileError::Other(
                         "No process analyzer available to resolve address".to_string(),
@@ -479,68 +505,12 @@ impl<'a> AstCompiler<'a> {
                 })?;
                 let module_path = analyzer
                     .resolve_address_module(
-                        None,
+                        module_spec,
                         self.configured_target_path(),
                         ModuleDefaultPolicy::MainExecutableOrSingleSharedLibrary,
                     )
                     .map_err(|e| CompileError::Other(e.to_string()))?;
 
-                // Convert DWARF PC (vaddr) to ELF file offset for uprobe
-                let file_off = analyzer.vaddr_to_file_offset(&module_path, *addr);
-                let module_path = ghostscope_process::module_probe::module_path_str(&module_path)
-                    .map_err(|error| CompileError::Other(error.to_string()))?
-                    .to_owned();
-
-                if file_off.is_none() {
-                    return Err(CompileError::Other(format!(
-                        "Address 0x{addr:x} is outside the file-backed bytes of loadable segments of '{module_path}' (cannot compute file offset)"
-                    )));
-                }
-
-                let target_info = ResolvedTarget {
-                    function_name: None,
-                    function_address: *addr,
-                    binary_path: module_path,
-                    uprobe_offset: file_off,
-                    pattern: pattern.clone(),
-                };
-
-                match self.generate_ebpf_for_target(&target_info, statements, pid, None) {
-                    Ok(uprobe_config) => {
-                        self.uprobe_configs.push(uprobe_config);
-                        info!("✓ Successfully generated eBPF for address 0x{:x}", addr);
-                        Ok(())
-                    }
-                    Err(e) => {
-                        let error_msg = e.user_message().into_owned();
-                        error!(
-                            "❌ Failed to generate eBPF for address 0x{:x}: {}",
-                            addr, error_msg
-                        );
-                        self.failed_targets.push(FailedTarget {
-                            target_name: format!("0x{addr:x}"),
-                            pc_address: *addr,
-                            error_message: error_msg,
-                        });
-                        Err(e)
-                    }
-                }
-            }
-            TracePattern::AddressInModule { module, address } => {
-                let analyzer = self.process_analyzer.ok_or_else(|| {
-                    CompileError::Other(
-                        "No process analyzer available to resolve module".to_string(),
-                    )
-                })?;
-                let module_path = analyzer
-                    .resolve_address_module(
-                        Some(module),
-                        self.configured_target_path(),
-                        ModuleDefaultPolicy::MainExecutableOrSingleSharedLibrary,
-                    )
-                    .map_err(|e| CompileError::Other(e.to_string()))?;
-
-                // Convert DWARF PC (vaddr) to ELF file offset for uprobe
                 let file_off = analyzer.vaddr_to_file_offset(&module_path, *address);
                 let module_path = ghostscope_process::module_probe::module_path_str(&module_path)
                     .map_err(|error| CompileError::Other(error.to_string()))?
@@ -560,25 +530,17 @@ impl<'a> AstCompiler<'a> {
                     pattern: pattern.clone(),
                 };
 
-                match self.generate_ebpf_for_target(&target_info, statements, pid, None) {
+                match self.generate_ebpf_for_target(&target_info, statements, pid, selected) {
                     Ok(uprobe_config) => {
                         self.uprobe_configs.push(uprobe_config);
-                        info!(
-                            "✓ Successfully generated eBPF for module-qualified address {}:0x{:x}",
-                            module, address
-                        );
+                        info!("Successfully generated eBPF for address {target_name}");
                         Ok(())
                     }
                     Err(e) => {
-                        let error_msg = e.user_message().into_owned();
-                        error!(
-                            "❌ Failed to generate eBPF for module-qualified address {}:0x{:x}: {}",
-                            module, address, error_msg
-                        );
                         self.failed_targets.push(FailedTarget {
-                            target_name: format!("{module}:0x{address:x}"),
+                            target_name,
                             pc_address: *address,
-                            error_message: error_msg,
+                            error_message: e.user_message().into_owned(),
                         });
                         Err(e)
                     }
@@ -649,30 +611,18 @@ impl<'a> AstCompiler<'a> {
                     module_addresses.len()
                 );
 
-                // Validate optional single-index selection (1-based)
-                if let Some(idx) = self.compile_options.selected_index {
-                    if idx == 0 || idx > module_addresses.len() {
-                        return Err(CompileError::Other(format!(
-                            "Selected index {idx} is out of range for function '{target_name}' (valid 1..={}). Use 'info function {target_name}' to view indices.",
-                            module_addresses.len()
-                        )));
-                    }
-                }
-
-                // We may need analyzer again to compute precise uprobe offsets
-                // Optional single-index filter (1-based); otherwise process all addresses
                 let mut successful_addresses = 0;
                 let mut failed_addresses = 0;
-
-                // Iterate with indices (1-based) so we can propagate the global address index
-                let iterator: Box<dyn Iterator<Item = (usize, &ghostscope_dwarf::ModuleAddress)>> =
-                    if let Some(idx) = self.compile_options.selected_index {
-                        let i = idx - 1; // safe due to validation above
-                        Box::new(std::iter::once((idx, &module_addresses[i])))
-                    } else {
-                        Box::new(module_addresses.iter().enumerate().map(|(i, m)| (i + 1, m)))
-                    };
-
+                let iterator = selected_addresses(
+                    &module_addresses,
+                    self.compile_options.selected_index,
+                    |idx| {
+                        CompileError::Other(format!(
+                            "Selected index {idx} is out of range for function '{target_name}' (valid 1..={}). Use 'info function {target_name}' to view indices.",
+                            module_addresses.len()
+                        ))
+                    },
+                )?;
                 for (global_idx, module_address) in iterator {
                     // Convert DWARF function address (vaddr) to ELF file offset for uprobe attach
                     let file_off = self.process_analyzer.as_ref().and_then(|an| {
@@ -759,7 +709,7 @@ impl<'a> AstCompiler<'a> {
         target: &ResolvedTarget,
         statements: &[Statement],
         pid: Option<u32>,
-        resolved_address_index: Option<usize>,
+        resolved_address_index: Option<NonZeroUsize>,
     ) -> Result<UProbeConfig, CompileError> {
         let context = Context::create();
 
@@ -1096,5 +1046,30 @@ impl<'a> AstCompiler<'a> {
         })?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_selection_preserves_global_indices_and_rejects_out_of_range() {
+        let select = |index| {
+            selected_addresses(&[10, 20], index, |_| {
+                CompileError::Other("out of range".into())
+            })
+        };
+        let all: Vec<_> = select(None)
+            .unwrap()
+            .map(|(i, addr)| (i.get(), *addr))
+            .collect();
+        assert_eq!(all, [(1, 10), (2, 20)]);
+        let second: Vec<_> = select(NonZeroUsize::new(2))
+            .unwrap()
+            .map(|(i, addr)| (i.get(), *addr))
+            .collect();
+        assert_eq!(second, [(2, 20)]);
+        assert!(select(Some(NonZeroUsize::MAX)).is_err());
     }
 }

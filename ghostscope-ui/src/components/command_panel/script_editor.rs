@@ -2,6 +2,7 @@ use crate::action::{Action, ResponseType};
 use crate::model::panel_state::{CommandPanelState, InteractionMode, ScriptCache, ScriptStatus};
 use crate::ui::emoji::{EmojiConfig, ScriptStatus as EmojiScriptStatus, TraceElement};
 use crate::ui::strings::UIStrings;
+use std::num::NonZeroUsize;
 
 /// Detailed information for successful trace operations
 #[derive(Debug, Clone)]
@@ -20,19 +21,36 @@ mod tests {
     use crate::action::RuntimeCommand;
 
     #[test]
+    fn invalid_selection_does_not_open_an_unfiltered_editor() {
+        for index in ["0", "invalid", "2 3", "-1"] {
+            let mut state = CommandPanelState::default();
+            let actions =
+                ScriptEditor::enter_script_mode(&mut state, &format!("trace main {index}"));
+            assert!(matches!(
+                actions.as_slice(),
+                [Action::AddResponseWithStyle {
+                    response_type: ResponseType::Error,
+                    ..
+                }]
+            ));
+            assert!(state.script_cache.is_none());
+        }
+    }
+
+    #[test]
     fn module_function_editor_preserves_quotes_and_index() {
         let mut state = CommandPanelState::default();
         let target = r#"libfoo.so:"ns::Foo::bar(int, double) const""#;
         ScriptEditor::enter_script_mode(&mut state, &format!("trace {target} 2"));
         let cache = state.script_cache.as_mut().unwrap();
         assert_eq!(cache.target, target);
-        assert_eq!(cache.selected_index, Some(2));
+        assert_eq!(cache.selected_index, NonZeroUsize::new(2));
         cache.lines = vec!["print 42;".to_string()];
         let actions = ScriptEditor::submit_script(&mut state);
         assert!(matches!(
             &actions[0],
-            Action::SendRuntimeCommand(RuntimeCommand::ExecuteScript { command, selected_index: Some(2) })
-                if command == &format!("trace {target} {{print 42;}}")
+            Action::SendRuntimeCommand(RuntimeCommand::ExecuteScript { command, selected_index: Some(idx) })
+                if idx.get() == 2 && command == &format!("trace {target} {{print 42;}}")
         ));
         ScriptEditor::enter_script_mode(&mut state, &format!("trace {target}"));
         let cache = state.script_cache.as_ref().unwrap();
@@ -58,10 +76,18 @@ impl ScriptEditor {
         let rest = command.trim_start_matches("trace").trim();
         // Support optional index: trace <target> [index]
         let (base_target, arguments) = crate::utils::trace_target::split_target_argument(rest);
-        let index_opt = arguments
-            .split_whitespace()
-            .next()
-            .and_then(|s| s.parse::<usize>().ok());
+        let index_opt = if arguments.is_empty() {
+            None
+        } else {
+            let Ok(index) = arguments.parse::<NonZeroUsize>() else {
+                return vec![Action::AddResponseWithStyle {
+                    content: "Trace address index must be a positive integer starting at 1".into(),
+                    styled_lines: None,
+                    response_type: ResponseType::Error,
+                }];
+            };
+            Some(index)
+        };
 
         if base_target.is_empty() {
             let plain =

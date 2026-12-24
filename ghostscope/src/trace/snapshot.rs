@@ -1,4 +1,5 @@
 use crate::trace::instance::TracePidContext;
+use std::num::NonZeroUsize;
 
 /// Snapshot of a trace instance for serialization and transfer
 #[derive(Debug, Clone)]
@@ -14,7 +15,7 @@ pub struct TraceSnapshot {
     pub pc: u64,
     #[allow(dead_code)]
     pub ebpf_function_name: String,
-    pub address_global_index: Option<usize>,
+    pub address_global_index: Option<NonZeroUsize>,
     pub value_diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
 }
 

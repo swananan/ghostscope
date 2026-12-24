@@ -6,16 +6,15 @@ use tracing::{error, info, warn};
 use super::runtime_maps::{apply_cached_offsets_for_session_pid, apply_pid_alias_for_session};
 
 pub(super) fn target_display(config: &ghostscope_compiler::UProbeConfig) -> String {
-    if let ghostscope_compiler::script::TracePattern::FunctionInModule { module, name } =
-        &config.trace_pattern
-    {
-        return format!("{module}:\"{name}\"");
+    use ghostscope_compiler::script::TracePattern;
+    match &config.trace_pattern {
+        TracePattern::FunctionInModule { module, name } => format!("{module}:\"{name}\""),
+        TracePattern::AddressInModule { module, address } => format!("{module}:{address:#x}"),
+        _ => config
+            .function_name
+            .clone()
+            .unwrap_or_else(|| format!("{:#x}", config.function_address)),
     }
-    let addr_disp = config.function_address;
-    config
-        .function_name
-        .clone()
-        .unwrap_or_else(|| format!("{addr_disp:#x}"))
 }
 
 pub(super) fn log_uprobe_configs(

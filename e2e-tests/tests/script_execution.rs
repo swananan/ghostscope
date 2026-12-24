@@ -805,6 +805,43 @@ trace calculate_something {
 }
 
 #[tokio::test]
+async fn test_explicit_address_accepts_only_the_first_index() -> anyhow::Result<()> {
+    use std::num::NonZeroUsize;
+
+    init();
+    let binary = FIXTURES.get_test_binary("sample_program")?;
+    let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(&binary).await?;
+    let pc = analyzer
+        .lookup_function_addresses("calculate_something")
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("missing calculate_something"))?
+        .address;
+    let module = binary.file_name().unwrap().to_string_lossy();
+    for target in [format!("{pc:#x}"), format!("{module}:{pc:#x}")] {
+        let script = format!("trace {target} {{ print 42; }}");
+        let compile = |selected_index| {
+            let options = ghostscope_compiler::CompileOptions {
+                binary_path_hint: Some(binary.to_string_lossy().into_owned()),
+                selected_index,
+                ..Default::default()
+            };
+            ghostscope_compiler::compile_script(&script, &analyzer, None, Some(1), &options)
+        };
+        for index in [None, NonZeroUsize::new(1)] {
+            let result = compile(index)?;
+            assert_eq!(result.uprobe_configs.len(), 1);
+            let probe = &result.uprobe_configs[0];
+            assert_eq!(probe.function_address, pc);
+            assert_eq!(probe.resolved_address_index, index);
+        }
+        let err = compile(NonZeroUsize::new(2)).unwrap_err().to_string();
+        assert!(err.contains("Selected index 2 is out of range"), "{err}");
+        assert!(err.contains(&target), "{err}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_address_trace_compile_failure_uses_failed_target_banner() -> anyhow::Result<()> {
     init();
     ensure_global_cleanup_registered();

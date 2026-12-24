@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -77,7 +78,7 @@ pub(super) struct Probe {
     ebpf_function_name: String,
     pub assigned_trace_id: u32,
     trace_context: ghostscope_protocol::TraceContext,
-    resolved_address_index: Option<usize>,
+    resolved_address_index: Option<NonZeroUsize>,
     pub backtrace: Option<BacktraceProbe>,
 }
 

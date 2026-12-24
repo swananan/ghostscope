@@ -2,6 +2,7 @@ use super::debug_info::{
     SectionInfo, SharedLibraryInfo, SourceCodeInfo, SourceFileGroup, TargetDebugInfo,
 };
 use super::source_path::SourcePathInfo;
+use std::num::NonZeroUsize;
 use unicode_width::UnicodeWidthStr;
 
 /// Trace status enumeration for shared use between UI and runtime
@@ -48,7 +49,7 @@ impl TraceStatus {
 pub enum RuntimeCommand {
     ExecuteScript {
         command: String,
-        selected_index: Option<usize>,
+        selected_index: Option<NonZeroUsize>,
     },
     RequestSourceCode, // Request source code for current function/address
     DisableTrace(u32), // Disable specific trace by ID
@@ -106,7 +107,7 @@ pub struct TraceDefinition {
     pub target: String,
     pub script: String,
     pub enabled: bool,
-    pub selected_index: Option<usize>,
+    pub selected_index: Option<NonZeroUsize>,
 }
 
 /// Result of loading a single trace

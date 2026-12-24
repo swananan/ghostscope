@@ -1,5 +1,6 @@
 use super::actor::{TraceActorHandle, TraceActorLossStats};
 use anyhow::Result;
+use std::num::NonZeroUsize;
 use tracing::{info, warn};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,7 +33,7 @@ pub(super) struct TraceInstance {
     pub(super) actor: Option<TraceActorHandle>, // Owns the eBPF loader for this trace
     pub supports_backtrace_runtime_updates: bool,
     pub ebpf_function_name: String, // eBPF function name for uprobe attachment
-    pub address_global_index: Option<usize>,
+    pub address_global_index: Option<NonZeroUsize>,
     pub value_diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>, // Global 1-based index of the resolved address
 }
 
@@ -47,7 +48,7 @@ pub(super) struct TraceInstanceArgs {
     pub(super) actor: Option<TraceActorHandle>,
     pub supports_backtrace_runtime_updates: bool,
     pub ebpf_function_name: String,
-    pub address_global_index: Option<usize>,
+    pub address_global_index: Option<NonZeroUsize>,
     pub value_diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
 }
 

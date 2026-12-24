@@ -8,6 +8,7 @@ use jiff::ZonedDateTime;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use crate::events::{TraceDefinition, TraceStatus};
@@ -16,11 +17,11 @@ use crate::events::{TraceDefinition, TraceStatus};
 #[derive(Debug, Clone)]
 pub struct TraceConfig {
     pub id: u32,
-    pub target: String,                // Function name or file:line
-    pub script: String,                // Full script content
-    pub status: TraceStatus,           // Active, Disabled, or Failed
-    pub binary_path: String,           // Associated binary
-    pub selected_index: Option<usize>, // Optional selected index for multi-address targets
+    pub target: String,                       // Function name or file:line
+    pub script: String,                       // Full script content
+    pub status: TraceStatus,                  // Active, Disabled, or Failed
+    pub binary_path: String,                  // Associated binary
+    pub selected_index: Option<NonZeroUsize>, // Optional selected index for multi-address targets
 }
 
 /// Filter options for saving traces
@@ -479,7 +480,7 @@ impl TracePersistence {
         let mut in_script = false;
         let mut script_lines = Vec::new();
         let mut pending_disabled = false;
-        let mut pending_index: Option<usize> = None;
+        let mut pending_index: Option<NonZeroUsize> = None;
         let mut block_scanner: Option<TraceBlockScanner> = None;
 
         for (line_index, line) in content.lines().enumerate() {
@@ -495,9 +496,15 @@ impl TracePersistence {
                 // Parse optional index metadata line (e.g., "// Index: 3")
                 if let Some(rest) = trimmed.strip_prefix("// Index:") {
                     let val = rest.trim();
-                    if let Ok(idx) = val.parse::<usize>() {
-                        pending_index = Some(idx);
-                    }
+                    pending_index = Some(val.parse::<NonZeroUsize>().map_err(|_| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!(
+                                "Invalid trace address index '{val}' on line {}",
+                                line_index + 1
+                            ),
+                        )
+                    })?);
                     continue;
                 }
 
@@ -678,9 +685,18 @@ mod tests {
                     TracePersistence::parse_trace_file(&format!("// Index: 2\n{block}")).unwrap();
                 assert_eq!(traces.len(), 1);
                 assert_eq!(traces[0].target, target);
-                assert_eq!(traces[0].selected_index, Some(2));
+                assert_eq!(traces[0].selected_index, NonZeroUsize::new(2));
                 assert_eq!(traces[0].script, "print 42;", "target: {target}");
             }
+        }
+    }
+
+    #[test]
+    fn invalid_saved_index_cannot_select_all_addresses() {
+        for index in ["0", "-1", "", "invalid"] {
+            let script = format!("// Index: {index}\ntrace main {{\nprint 1;\n}}");
+            let err = TracePersistence::parse_trace_file(&script).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
     }
 
