@@ -2,7 +2,7 @@ use super::{DynamicLvalue, DynamicTypeInfo, IndexableElementInfo};
 use crate::ebpf::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
 use crate::script::Expr;
 use ghostscope_dwarf::{
-    AmbiguityReason, Availability, ResolvedType, RuntimeRequirement, TypeIdentity,
+    AmbiguityReason, Availability, IndexableBase, ResolvedType, RuntimeRequirement, TypeIdentity,
     TypeInfo as DwarfType, TypeProjection, TypeProjectionLayout, UnsupportedReason,
     VariableAccessSegment, VariableReadPlan,
 };
@@ -509,13 +509,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 ))
             })?;
 
-        match ghostscope_dwarf::strip_type_aliases(&array_type_info.resolved_type.summary) {
-            DwarfType::ArrayType { .. } => {
+        match element_info.base {
+            IndexableBase::Array => {
                 let base_address =
                     self.variable_read_plan_to_runtime_address(array_plan, pc_address, status_ptr)?;
                 Ok((element_info, base_address, static_index))
             }
-            DwarfType::PointerType { .. } => {
+            IndexableBase::Pointer => {
                 let pointer_value =
                     self.variable_read_plan_to_llvm_value(array_plan, pc_address, status_ptr)?;
                 let base_address = self.compiled_pointer_value_to_runtime_address(
@@ -526,7 +526,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 )?;
                 Ok((element_info, base_address, static_index))
             }
-            _ => unreachable!("project_indexable_type accepts only array or pointer types"),
         }
     }
 
@@ -609,11 +608,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                     array_lvalue.type_info.resolved_type.summary.type_name()
                                 ))
                             })?;
-                        match ghostscope_dwarf::strip_type_aliases(
-                            &array_lvalue.type_info.resolved_type.summary,
-                        ) {
-                            DwarfType::ArrayType { .. } => (element_info, array_lvalue.address, 0),
-                            DwarfType::PointerType { .. } => {
+                        match element_info.base {
+                            IndexableBase::Array => (element_info, array_lvalue.address, 0),
+                            IndexableBase::Pointer => {
                                 let pointer_value = self.read_dynamic_address_value(
                                     array_lvalue.address,
                                     &array_lvalue.type_info.resolved_type.summary,
@@ -626,9 +623,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                 )?;
                                 (element_info, base_address, 0)
                             }
-                            _ => unreachable!(
-                                "project_indexable_type accepts only array or pointer types"
-                            ),
                         }
                     } else {
                         return Err(CodeGenError::VariableNotFound(Self::expr_to_debug_string(

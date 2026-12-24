@@ -1,7 +1,9 @@
 use super::{DynamicLvalue, DynamicTypeInfo, IndexableElementInfo};
 use crate::ebpf::context::{CodeGenError, EbpfContext, Result, RuntimeAddress};
 use crate::script::{BinaryOp, Expr, VarType};
-use ghostscope_dwarf::{TypeInfo as DwarfType, TypeProjectionLayout, VariableAccessSegment};
+use ghostscope_dwarf::{
+    IndexableBase, TypeInfo as DwarfType, TypeProjectionLayout, VariableAccessSegment,
+};
 use inkwell::values::{BasicValueEnum, IntValue};
 use inkwell::AddressSpace;
 use std::path::{Path, PathBuf};
@@ -346,23 +348,14 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         };
 
         let target_type_info = self.cast_type_info(target_type)?;
-        match ghostscope_dwarf::strip_type_aliases(&target_type_info.resolved_type.summary) {
-            DwarfType::PointerType { .. } => {
-                let Some(element_info) = self.project_indexable_type(&target_type_info)? else {
-                    return Ok(None);
-                };
-                let base_address = self.cast_source_pointer_value(source_expr)?;
-                Ok(Some((element_info, base_address)))
-            }
-            DwarfType::ArrayType { .. } => {
-                let Some(element_info) = self.project_indexable_type(&target_type_info)? else {
-                    return Ok(None);
-                };
-                let base_address = self.cast_source_memory_address(source_expr)?;
-                Ok(Some((element_info, base_address)))
-            }
-            _ => Ok(None),
-        }
+        let Some(element_info) = self.project_indexable_type(&target_type_info)? else {
+            return Ok(None);
+        };
+        let base_address = match element_info.base {
+            IndexableBase::Pointer => self.cast_source_pointer_value(source_expr)?,
+            IndexableBase::Array => self.cast_source_memory_address(source_expr)?,
+        };
+        Ok(Some((element_info, base_address)))
     }
 
     pub(super) fn project_indexable_type(
@@ -374,12 +367,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         }
         let projection =
             self.project_dynamic_type(type_info, &VariableAccessSegment::ArrayIndex(0))?;
-        let TypeProjectionLayout::Element { stride } = projection.layout else {
+        let TypeProjectionLayout::Element { base, stride } = projection.layout else {
             return Err(CodeGenError::DwarfError(
                 "index projection did not produce an element layout".to_string(),
             ));
         };
         Ok(Some(IndexableElementInfo {
+            base,
             type_info: self
                 .dynamic_type_info(projection.resolved_type, type_info.type_module_path.clone()),
             stride,

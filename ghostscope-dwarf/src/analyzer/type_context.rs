@@ -239,7 +239,7 @@ impl DwarfAnalyzer {
     ) -> Result<TypeProjection> {
         if let Some(mut projection) = current.project_structural(segment) {
             projection.resolved_type = self.hydrate_projected_type(projection.resolved_type)?;
-            if let TypeProjectionLayout::Element { stride } = &mut projection.layout {
+            if let TypeProjectionLayout::Element { stride, .. } = &mut projection.layout {
                 *stride = projection.resolved_type.summary.size().max(1);
             }
             return Ok(projection);
@@ -270,6 +270,7 @@ impl DwarfAnalyzer {
                 })?;
                 (
                     TypeProjectionLayout::Element {
+                        base: element.base,
                         stride: element.stride,
                     },
                     element.element_type,
@@ -356,7 +357,8 @@ impl DwarfAnalyzer {
         // Pointer summaries may initially contain an unknown pointee. Its
         // actual size is available only after resolving the exact target DIE.
         let layout = match layout {
-            TypeProjectionLayout::Element { .. } => TypeProjectionLayout::Element {
+            TypeProjectionLayout::Element { base, .. } => TypeProjectionLayout::Element {
+                base,
                 stride: resolved_type.summary.size().max(1),
             },
             other => other,

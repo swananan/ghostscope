@@ -29,7 +29,7 @@ pub use type_context::{
 };
 pub use type_layout::{
     indexable_element_layout, is_aggregate_type, is_pointer_or_array_type, member_layout,
-    strip_type_aliases, IndexableElementLayout, MemberLayout, TypeLayoutError,
+    strip_type_aliases, IndexableBase, IndexableElementLayout, MemberLayout, TypeLayoutError,
 };
 pub(crate) use types::{
     resolve_type_definition_loc_with_unit, resolve_type_definition_ref_with_origins,

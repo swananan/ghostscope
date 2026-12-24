@@ -587,7 +587,7 @@ impl Access {
                 Step::Index(index) => {
                     // Only the stride and element identity are requested here.
                     let projected = project(&current, &VariableAccessSegment::ArrayIndex(0))?;
-                    let TypeProjectionLayout::Element { stride } = projected.layout else {
+                    let TypeProjectionLayout::Element { stride, .. } = projected.layout else {
                         return Err("expected an element projection".into());
                     };
                     steps.push(BoundStep::Index { index, stride });
