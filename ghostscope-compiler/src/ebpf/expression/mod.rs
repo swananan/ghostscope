@@ -34,6 +34,7 @@ pub(super) struct DynamicLvalue<'ctx> {
 }
 
 struct IndexableElementInfo {
+    base: ghostscope_dwarf::IndexableBase,
     type_info: DynamicTypeInfo,
     stride: u64,
 }

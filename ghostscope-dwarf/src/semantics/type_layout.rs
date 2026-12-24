@@ -8,8 +8,16 @@ pub struct MemberLayout {
     pub member_type: TypeInfo,
 }
 
+/// Selects how to obtain the base address before applying an element offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexableBase {
+    Array,
+    Pointer,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexableElementLayout {
+    pub base: IndexableBase,
     pub element_type: TypeInfo,
     pub stride: u64,
 }
@@ -105,10 +113,12 @@ fn unique_member_layout(
 pub fn indexable_element_layout(ty: &TypeInfo) -> Option<IndexableElementLayout> {
     match strip_type_aliases(ty) {
         TypeInfo::ArrayType { element_type, .. } => Some(IndexableElementLayout {
+            base: IndexableBase::Array,
             element_type: element_type.as_ref().clone(),
             stride: element_type.size().max(1),
         }),
         TypeInfo::PointerType { target_type, .. } => Some(IndexableElementLayout {
+            base: IndexableBase::Pointer,
             element_type: target_type.as_ref().clone(),
             stride: target_type.size().max(1),
         }),
@@ -169,6 +179,10 @@ mod tests {
 
         assert!(is_aggregate_type(&typedef));
         assert!(is_pointer_or_array_type(&typedef));
+        assert_eq!(
+            indexable_element_layout(&typedef).unwrap().base,
+            IndexableBase::Array
+        );
     }
 
     #[test]
@@ -199,6 +213,7 @@ mod tests {
             size: 8,
         };
         let element = indexable_element_layout(&pointer_type).expect("pointer element layout");
+        assert_eq!(element.base, IndexableBase::Pointer);
         assert_eq!(element.stride, 4);
     }
 

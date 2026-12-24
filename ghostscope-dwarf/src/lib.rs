@@ -60,7 +60,7 @@ pub use semantics::{
     strip_type_aliases, AddressOrigin, AddressSpaceInfo, BTreeArrayCapture, BTreeEdgesCapture,
     BpfRecoveryKind, BpfRecoveryPlan, BpfUnwindRowPlan, BpfUnwindRowRejection, CfaRulePlan,
     CompactUnwindRow, CompactUnwindStats, CompactUnwindTable, CompilationUnitMetadata,
-    FunctionParameter, HashTableBucketSource, IndexableElementLayout, InlineFrame,
+    FunctionParameter, HashTableBucketSource, IndexableBase, IndexableElementLayout, InlineFrame,
     LvalueAddressPlan, MemberBase, MemberLayout, PcContext, PcLineInfo, PcRange, PlannedAddress,
     PlannedAddressKind, PlannedPiece, PlannedPieceSource, PlannedValue, PointerRangeLayout,
     ProducerInfo, ProjectedValueRead, ProjectedValueStep, ProjectedViewField,

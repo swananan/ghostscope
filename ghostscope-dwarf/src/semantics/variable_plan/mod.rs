@@ -6,7 +6,8 @@ use crate::core::{
     UnsupportedReason, VariableId, VariableLocation, VerifierRisk,
 };
 use crate::semantics::{
-    indexable_element_layout, member_layout, strip_type_aliases, PcRange, TypeLayoutError,
+    indexable_element_layout, member_layout, strip_type_aliases, IndexableBase, PcRange,
+    TypeLayoutError,
 };
 use crate::TypeInfo;
 use std::path::PathBuf;
@@ -768,22 +769,19 @@ impl VariableReadPlan {
         index: i64,
         context: ElementIndexContext,
     ) -> Result<Self> {
-        let base_location = match strip_type_aliases(dwarf_type) {
-            TypeInfo::ArrayType { .. } => self.location.clone(),
-            TypeInfo::PointerType { .. } => dereference_location(&self.location)?,
-            ty => {
-                let type_name = ty.type_name();
-                return Err(match context {
-                    ElementIndexContext::AccessPath => PlanError::InvalidArrayAccess { type_name },
-                    ElementIndexContext::PointerArithmetic => {
-                        PlanError::InvalidPointerArithmetic { type_name }
-                    }
+        let layout = indexable_element_layout(dwarf_type).ok_or_else(|| {
+            let type_name = strip_type_aliases(dwarf_type).type_name();
+            match context {
+                ElementIndexContext::AccessPath => PlanError::InvalidArrayAccess { type_name },
+                ElementIndexContext::PointerArithmetic => {
+                    PlanError::InvalidPointerArithmetic { type_name }
                 }
-                .into());
             }
+        })?;
+        let base_location = match layout.base {
+            IndexableBase::Array => self.location.clone(),
+            IndexableBase::Pointer => dereference_location(&self.location)?,
         };
-        let layout = indexable_element_layout(dwarf_type)
-            .expect("array and pointer types must have element layout");
 
         let byte_offset = index.saturating_mul(layout.stride as i64);
         let mut plan = self.clone();

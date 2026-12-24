@@ -1,6 +1,6 @@
 //! Source-language and producer context attached to DWARF-backed types.
 
-use super::type_layout::{indexable_element_layout, strip_type_aliases};
+use super::type_layout::{indexable_element_layout, strip_type_aliases, IndexableBase};
 use crate::core::{CuId, ModuleId, TypeId};
 use crate::{TypeInfo, VariableAccessSegment};
 use std::fmt;
@@ -336,6 +336,7 @@ impl ResolvedType {
                 let element = indexable_element_layout(&self.summary)?;
                 (
                     TypeProjectionLayout::Element {
+                        base: element.base,
                         stride: element.stride,
                     },
                     element.element_type,
@@ -371,7 +372,7 @@ impl ResolvedType {
 pub enum TypeProjectionLayout {
     Dereference,
     Member { offset: u64 },
-    Element { stride: u64 },
+    Element { base: IndexableBase, stride: u64 },
 }
 
 /// Atomic result of projecting a resolved type through one access segment.
@@ -387,7 +388,7 @@ mod tests {
         CompilationUnitMetadata, ProducerInfo, ResolvedType, RustcVersion, SourceLanguage,
         SyntheticTypeKind, TypeIdentity, TypeProjectionLayout,
     };
-    use crate::{CuId, DieRef, ModuleId, TypeId, TypeInfo, VariableAccessSegment};
+    use crate::{CuId, DieRef, IndexableBase, ModuleId, TypeId, TypeInfo, VariableAccessSegment};
 
     fn type_id() -> TypeId {
         TypeId {
@@ -522,7 +523,13 @@ mod tests {
         let pointer = resolved
             .project_structural(&VariableAccessSegment::ArrayIndex(0))
             .expect("array element projection");
-        assert_eq!(pointer.layout, TypeProjectionLayout::Element { stride: 8 });
+        assert_eq!(
+            pointer.layout,
+            TypeProjectionLayout::Element {
+                base: IndexableBase::Array,
+                stride: 8
+            }
+        );
         assert!(matches!(
             pointer.resolved_type.summary,
             TypeInfo::PointerType { .. }
