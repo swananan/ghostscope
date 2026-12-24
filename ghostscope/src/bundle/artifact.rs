@@ -1,5 +1,8 @@
 use anyhow::{ensure, Context, Result};
-use ghostscope_compiler::{script::TracePattern, CompilationResult, TraceId, UProbeConfig};
+use ghostscope_compiler::{
+    script::{BacktraceConfig, TracePattern, UnwindRows},
+    CompilationResult, TraceId, UProbeConfig,
+};
 use ghostscope_process::module_probe::{FileOffset, ModuleProbe};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -111,6 +114,65 @@ pub(super) struct BacktraceProbe {
     tail_call_program: Option<String>,
 }
 
+impl BacktraceProbe {
+    fn capture(config: BacktraceConfig, modules: &mut [Module]) -> Result<Self> {
+        let mut indices = Vec::new();
+        let local_rows = match config.rows {
+            UnwindRows::Local(rows) => rows,
+            UnwindRows::Modules(by_module) => {
+                for (cookie, rows) in by_module.iter() {
+                    let index = modules
+                        .iter()
+                        .position(|module| module.cookie == cookie)
+                        .context("backtrace module was not prepared")?;
+                    let saved = &mut modules[index].unwind_rows;
+                    ensure!(
+                        saved.is_empty() || saved == rows,
+                        "inconsistent compiled backtrace rows"
+                    );
+                    if saved.is_empty() {
+                        saved.extend_from_slice(rows);
+                    }
+                    indices.push(index);
+                }
+                Vec::new()
+            }
+        };
+        Ok(Self {
+            local_rows,
+            modules: indices,
+            tail_call_program: config
+                .tail_call_program
+                .map(|program| program.step_program_name),
+        })
+    }
+
+    fn resolve(self, modules: &[Module]) -> Result<BacktraceConfig> {
+        let mut rows = self.local_rows;
+        let mut ranges = Vec::with_capacity(self.modules.len());
+        for index in self.modules {
+            let module = modules
+                .get(index)
+                .context("invalid backtrace module index in bundle")?;
+            let row_start = u32::try_from(rows.len())?;
+            rows.extend_from_slice(&module.unwind_rows);
+            ranges.push((
+                module.cookie,
+                ghostscope_protocol::BacktraceModuleRowRange {
+                    row_start,
+                    row_end: u32::try_from(rows.len())?,
+                },
+            ));
+        }
+        Ok(BacktraceConfig {
+            rows: UnwindRows::new(rows, ranges)?,
+            tail_call_program: self.tail_call_program.map(|step_program_name| {
+                ghostscope_compiler::ebpf::context::BacktraceTailCallProgram { step_program_name }
+            }),
+        })
+    }
+}
+
 impl Bundle {
     pub fn from_compilation(
         mut modules: Vec<Module>,
@@ -133,51 +195,10 @@ impl Bundle {
             .uprobe_configs
             .into_iter()
             .map(|config| {
-                let backtrace = if config.uses_backtrace {
-                    let mut row_modules = Vec::new();
-                    let mut row_start = 0;
-                    for (cookie, range) in &config.backtrace_module_row_ranges {
-                        ensure!(
-                            range.row_start as usize == row_start,
-                            "non-contiguous compiled backtrace rows"
-                        );
-                        let rows = config
-                            .backtrace_unwind_rows
-                            .get(range.row_start as usize..range.row_end as usize)
-                            .context("invalid compiled backtrace row range")?;
-                        let index = modules
-                            .iter()
-                            .position(|module| module.cookie == *cookie)
-                            .context("backtrace module was not prepared")?;
-                        let saved = &mut modules[index].unwind_rows;
-                        ensure!(
-                            saved.is_empty() || saved == rows,
-                            "inconsistent compiled backtrace rows"
-                        );
-                        if saved.is_empty() {
-                            saved.extend_from_slice(rows);
-                        }
-                        row_modules.push(index);
-                        row_start = range.row_end as usize;
-                    }
-                    ensure!(
-                        row_modules.is_empty() || row_start == config.backtrace_unwind_rows.len(),
-                        "incomplete compiled backtrace row ranges"
-                    );
-                    Some(BacktraceProbe {
-                        local_rows: if row_modules.is_empty() {
-                            config.backtrace_unwind_rows
-                        } else {
-                            Vec::new()
-                        },
-                        modules: row_modules,
-                        tail_call_program: config
-                            .backtrace_tail_call_program
-                            .map(|program| program.step_program_name),
-                    })
-                } else {
-                    None
-                };
+                let backtrace = config
+                    .backtrace
+                    .map(|config| BacktraceProbe::capture(config, &mut modules))
+                    .transpose()?;
                 let module = modules
                     .iter()
                     .position(|module| module.path == config.binary_path)
@@ -460,30 +481,10 @@ impl Bundle {
                     "bundle probe offset mismatch for PC {:#x}",
                     probe.function_address
                 );
-                let uses_backtrace = probe.backtrace.is_some();
-                let mut rows = Vec::new();
-                let mut ranges = Vec::new();
-                let mut tail_call_program = None;
-                if let Some(backtrace) = probe.backtrace {
-                    rows = backtrace.local_rows;
-                    for index in backtrace.modules {
-                        let module = &self.modules[index];
-                        let row_start = rows.len() as u32;
-                        rows.extend_from_slice(&module.unwind_rows);
-                        ranges.push((
-                            module.cookie,
-                            ghostscope_protocol::BacktraceModuleRowRange {
-                                row_start,
-                                row_end: rows.len() as u32,
-                            },
-                        ));
-                    }
-                    tail_call_program = backtrace.tail_call_program.map(|step_program_name| {
-                        ghostscope_compiler::ebpf::context::BacktraceTailCallProgram {
-                            step_program_name,
-                        }
-                    });
-                }
+                let backtrace = probe
+                    .backtrace
+                    .map(|saved| saved.resolve(&self.modules))
+                    .transpose()?;
                 Ok(UProbeConfig {
                     trace_pattern: TracePattern::Address(probe.function_address),
                     binary_path: module.path.clone(),
@@ -496,10 +497,7 @@ impl Bundle {
                     assigned_trace_id: TraceId::new(probe.assigned_trace_id)
                         .context("invalid trace ID in bundle")?,
                     trace_context: probe.trace_context,
-                    backtrace_unwind_rows: rows,
-                    backtrace_module_row_ranges: ranges,
-                    backtrace_tail_call_program: tail_call_program,
-                    uses_backtrace,
+                    backtrace,
                     resolved_address_index: probe.resolved_address_index,
                 })
             })

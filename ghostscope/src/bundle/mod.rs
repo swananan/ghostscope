@@ -104,7 +104,7 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
     let has_backtrace = compiled
         .uprobe_configs
         .iter()
-        .any(|probe| probe.uses_backtrace);
+        .any(|probe| probe.backtrace.is_some());
     for module in &mut modules {
         if has_backtrace {
             module.display_ranges = session
@@ -208,7 +208,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         && compilation
             .uprobe_configs
             .iter()
-            .any(|probe| probe.uses_backtrace)
+            .any(|probe| probe.backtrace.is_some())
     {
         // Seed both eBPF ranges and renderer snapshots before any probe can
         // fire, even when sysmon is disabled. Include processes that map only

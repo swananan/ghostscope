@@ -115,17 +115,8 @@ pub struct UProbeConfig {
     /// Trace context containing all strings, types, and variable names used in this uprobe
     pub trace_context: ghostscope_protocol::TraceContext,
 
-    /// BPF-facing compact DWARF CFI rows used by the `bt` unwinder.
-    pub backtrace_unwind_rows: Vec<ghostscope_protocol::BacktraceUnwindRow>,
-
-    /// Module cookie to row range entries used by the `bt` unwinder.
-    pub backtrace_module_row_ranges: Vec<(u64, ghostscope_protocol::BacktraceModuleRowRange)>,
-
-    /// Optional eBPF tail-call step program used by the `bt` unwinder.
-    pub backtrace_tail_call_program: Option<crate::ebpf::context::BacktraceTailCallProgram>,
-
-    /// Whether this trace body contains a bt/backtrace instruction.
-    pub uses_backtrace: bool,
+    /// Present for a bt/backtrace instruction, including before any rows are known.
+    pub backtrace: Option<super::BacktraceConfig>,
 
     /// Global 1-based index of this address within the resolved target list (if applicable)
     pub resolved_address_index: Option<NonZeroUsize>,
@@ -156,24 +147,6 @@ impl std::fmt::Display for FailedTarget {
             "{} at 0x{:x}: {}",
             self.target_name, self.pc_address, self.error_message
         )
-    }
-}
-
-fn statement_uses_backtrace(statement: &Statement) -> bool {
-    match statement {
-        Statement::Backtrace(_) => true,
-        Statement::TracePoint { body, .. } | Statement::Block(body) => {
-            body.iter().any(statement_uses_backtrace)
-        }
-        Statement::If {
-            then_body,
-            else_body,
-            ..
-        } => {
-            then_body.iter().any(statement_uses_backtrace)
-                || else_body.as_deref().is_some_and(statement_uses_backtrace)
-        }
-        _ => false,
     }
 }
 
@@ -846,14 +819,7 @@ impl<'a> AstCompiler<'a> {
             ebpf_function_name,
             assigned_trace_id: id,
             trace_context,
-            backtrace_unwind_rows: codegen.backtrace_unwind_rows.clone(),
-            backtrace_module_row_ranges: codegen
-                .backtrace_module_row_ranges
-                .iter()
-                .map(|entry| (entry.cookie, entry.range))
-                .collect(),
-            backtrace_tail_call_program: codegen.backtrace_tail_call_program(),
-            uses_backtrace: statements.iter().any(statement_uses_backtrace),
+            backtrace: codegen.take_backtrace_config(statements)?,
             resolved_address_index,
         })
     }
