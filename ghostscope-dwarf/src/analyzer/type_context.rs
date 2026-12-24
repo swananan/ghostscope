@@ -387,7 +387,7 @@ impl DwarfAnalyzer {
             capture: ValueCapturePlan::PointerRange(range),
             sequence_element: Some(element),
             ..
-        }) = resolution.plan
+        }) = resolution.into_plan()
         {
             return Ok((range, element));
         }
@@ -420,16 +420,12 @@ impl DwarfAnalyzer {
         type_module_path: Option<&Path>,
         options: ValueReadPlanOptions,
     ) -> Result<Option<ValueReadPlan>> {
-        let mut resolution =
-            self.resolve_value_read_plan_with_options(current, type_module_path, options)?;
-        if let Some(plan) = &mut resolution.plan {
-            plan.diagnostics = resolution.diagnostics;
-        }
-        Ok(resolution.plan)
+        Ok(self
+            .resolve_value_read_plan_with_options(current, type_module_path, options)?
+            .into_plan())
     }
 
-    /// Resolve capture and static notes separately. Diagnostic-only aggregates
-    /// keep `plan = None`, preserving ordinary address and register reads.
+    /// Preserve ordinary address and register reads for diagnostic-only aggregates.
     pub fn resolve_value_read_plan_with_options(
         &self,
         current: &ResolvedType,
@@ -439,7 +435,7 @@ impl DwarfAnalyzer {
         let report =
             self.explain_value_read_plan_with_options(current, type_module_path, options)?;
         let mut diagnostics = Vec::new();
-        let mut plan = match report.outcome {
+        let plan = match report.outcome {
             ValueAdapterOutcome::NotApplicable => self.aggregate_value_read_plan(
                 current,
                 type_module_path,
@@ -448,11 +444,10 @@ impl DwarfAnalyzer {
                 &mut Vec::new(),
                 &mut diagnostics,
             ),
-            ValueAdapterOutcome::Applied { plan } => Some(*plan),
-            ValueAdapterOutcome::Rejected {
-                ref stage,
-                ref reason,
-            } => {
+            ValueAdapterOutcome::Applied { plan } => {
+                return Ok(ValueReadPlanResolution::Applied(plan))
+            }
+            ValueAdapterOutcome::Rejected { stage, reason } => {
                 tracing::debug!(
                     target: "ghostscope_dwarf::value_adapter",
                     adapter = report.adapter.as_deref().unwrap_or("unknown"),
@@ -466,20 +461,23 @@ impl DwarfAnalyzer {
                     %reason,
                     "Source-language value adapter rejected target DWARF; using DWARF presentation"
                 );
-                return Ok(ValueReadPlanResolution {
-                    plan: None,
-                    diagnostics,
-                    rejection: Some(report),
-                });
+                return Ok(ValueReadPlanResolution::Rejected(Box::new(
+                    crate::ValueAdapterRejection {
+                        source_language: report.source_language,
+                        type_name: report.qualified_type_name.unwrap_or(report.type_name),
+                        adapter: report.adapter,
+                        producer: report.producer,
+                        rustc_version: report.rustc_version,
+                        dwarf_version: report.dwarf_version,
+                        stage,
+                        reason,
+                    },
+                )));
             }
         };
-        if let Some(plan) = &mut plan {
-            diagnostics.append(&mut plan.diagnostics);
-        }
-        Ok(ValueReadPlanResolution {
-            plan,
-            diagnostics,
-            rejection: None,
+        Ok(match plan {
+            Some(plan) => ValueReadPlanResolution::Applied(Box::new(plan)),
+            None => ValueReadPlanResolution::Fallback(diagnostics),
         })
     }
 

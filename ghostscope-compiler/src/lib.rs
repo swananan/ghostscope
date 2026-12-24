@@ -80,20 +80,6 @@ impl CompileError {
 }
 
 impl CodeGenError {
-    pub(crate) fn with_value_adapter_rejection(
-        self,
-        report: ghostscope_dwarf::ValueAdapterReport,
-    ) -> Self {
-        debug_assert!(matches!(
-            report.outcome,
-            ghostscope_dwarf::ValueAdapterOutcome::Rejected { .. }
-        ));
-        Self::ValueAdapterFallback {
-            source: Box::new(self),
-            report: Box::new(report),
-        }
-    }
-
     pub fn user_message(&self) -> Cow<'_, str> {
         match self {
             CodeGenError::VariableNotInScope(name) => {
@@ -105,10 +91,8 @@ impl CodeGenError {
             )),
             CodeGenError::ValueAdapterFallback { source, report } => {
                 let mut message = source.user_message().into_owned();
-                if let Some(diagnostic) = format_value_adapter_rejection(report) {
-                    message.push_str("\n\n");
-                    message.push_str(&diagnostic);
-                }
+                message.push_str("\n\n");
+                message.push_str(&format_value_adapter_rejection(report));
                 Cow::Owned(message)
             }
             _ => Cow::Owned(self.to_string()),
@@ -116,25 +100,22 @@ impl CodeGenError {
     }
 }
 
-fn format_value_adapter_rejection(report: &ghostscope_dwarf::ValueAdapterReport) -> Option<String> {
-    let ghostscope_dwarf::ValueAdapterOutcome::Rejected { stage, reason } = &report.outcome else {
-        return None;
-    };
+fn format_value_adapter_rejection(report: &ghostscope_dwarf::ValueAdapterRejection) -> String {
+    let stage = report.stage;
+    let reason = &report.reason;
     let reason_code = stage.diagnostic_reason().code();
     let stage = match stage {
         ghostscope_dwarf::ValueAdapterStage::LayoutValidation => "layout-validation",
         ghostscope_dwarf::ValueAdapterStage::ReadPlanConstruction => "read-plan-construction",
     };
-    let type_name = report
-        .qualified_type_name
-        .as_deref()
-        .unwrap_or(&report.type_name);
+    let type_name = &report.type_name;
+    let language = match report.source_language {
+        ghostscope_dwarf::SourceLanguage::Rust => "Rust",
+        ghostscope_dwarf::SourceLanguage::Cpp => "C++",
+        _ => "Source-language",
+    };
     let mut lines = vec![
-        concat!(
-            "Rust value adapter diagnostic ",
-            "(ordinary DWARF fallback also failed):"
-        )
-        .to_string(),
+        format!("{language} value adapter diagnostic (ordinary DWARF fallback also failed):"),
         format!(
             "  adapter: {}",
             report.adapter.as_deref().unwrap_or("unknown")
@@ -155,7 +136,7 @@ fn format_value_adapter_rejection(report: &ghostscope_dwarf::ValueAdapterReport)
     lines.push(format!(
         "  Help: docs/value-diagnostics.md#{reason_code} (offline: ghostscope --value-diagnostics-help)"
     ));
-    Some(lines.join("\n"))
+    lines.join("\n")
 }
 
 // Public re-exports from script::compiler module
@@ -467,25 +448,22 @@ mod tests {
 
     #[test]
     fn user_message_appends_rejected_value_adapter_context() {
-        let report = ghostscope_dwarf::ValueAdapterReport {
+        let report = ghostscope_dwarf::ValueAdapterRejection {
             source_language: ghostscope_dwarf::SourceLanguage::Rust,
-            type_name: "String".to_string(),
-            qualified_type_name: Some("alloc::string::String".to_string()),
+            type_name: "alloc::string::String".to_string(),
             adapter: Some("String".to_string()),
             producer: Some(ghostscope_dwarf::ProducerInfo::new(
                 "clang LLVM (rustc version 1.88.0)",
             )),
             rustc_version: Some(ghostscope_dwarf::RustcVersion::new(1, 88, 0)),
             dwarf_version: Some(4),
-            outcome: ghostscope_dwarf::ValueAdapterOutcome::Rejected {
-                stage: ghostscope_dwarf::ValueAdapterStage::LayoutValidation,
-                reason: "missing String Vec layout".to_string(),
-            },
+            stage: ghostscope_dwarf::ValueAdapterStage::LayoutValidation,
+            reason: "missing String Vec layout".to_string(),
         };
-        let err = CompileError::CodeGen(
-            CodeGenError::TypeSizeNotAvailable("value".to_string())
-                .with_value_adapter_rejection(report),
-        );
+        let err = CompileError::CodeGen(CodeGenError::ValueAdapterFallback {
+            source: Box::new(CodeGenError::TypeSizeNotAvailable("value".to_string())),
+            report: Box::new(report),
+        });
         let message = err.user_message();
 
         assert!(message.contains("Variable 'value' has no concrete DWARF size"));

@@ -78,7 +78,7 @@ pub enum CodeGenError {
     ValueAdapterFallback {
         #[source]
         source: Box<CodeGenError>,
-        report: Box<ghostscope_dwarf::ValueAdapterReport>,
+        report: Box<ghostscope_dwarf::ValueAdapterRejection>,
     },
     #[error("Trace context error: {0}")]
     TraceContext(#[from] ghostscope_protocol::TraceContextOverflow),

@@ -43,11 +43,11 @@ pub use unwind_plan::{
 pub use value::{
     BTreeArrayCapture, BTreeEdgesCapture, HashTableBucketSource, PointerRangeLayout,
     ProjectedValueRead, ProjectedValueStep, ProjectedViewField, ProjectedViewFieldCapture,
-    RingSequenceLength, ValueAdapterOutcome, ValueAdapterReport, ValueAdapterStage,
-    ValueCapturePlan, ValueHashTableField, ValueNestedFieldPlan, ValueNestedHashTableFieldPlan,
-    ValueNestedPlan, ValueNestedVariantCondition, ValueNestedVariantFieldPlan, ValueReadPlan,
-    ValueReadPlanOptions, ValueReadPlanResolution, DEFAULT_VALUE_ADAPTER_NESTING_DEPTH,
-    MAX_VALUE_ADAPTER_NESTING_DEPTH,
+    RingSequenceLength, ValueAdapterOutcome, ValueAdapterRejection, ValueAdapterReport,
+    ValueAdapterStage, ValueCapturePlan, ValueHashTableField, ValueNestedFieldPlan,
+    ValueNestedHashTableFieldPlan, ValueNestedPlan, ValueNestedVariantCondition,
+    ValueNestedVariantFieldPlan, ValueReadPlan, ValueReadPlanOptions, ValueReadPlanResolution,
+    DEFAULT_VALUE_ADAPTER_NESTING_DEPTH, MAX_VALUE_ADAPTER_NESTING_DEPTH,
 };
 pub(crate) use variable_plan::PlanError;
 pub use variable_plan::{

@@ -21,36 +21,48 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         arg
     }
 
-    fn finish_value_arg(
+    fn lower_value_arg(
         &mut self,
-        result: Result<ComplexArg<'ctx>>,
-        mut diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
-        report: Option<ghostscope_dwarf::ValueAdapterReport>,
+        resolution: ValueReadPlanResolution,
+        lower: impl FnOnce(
+            &mut Self,
+            Option<ghostscope_dwarf::ValueReadPlan>,
+        ) -> Result<ComplexArg<'ctx>>,
     ) -> Result<ComplexArg<'ctx>> {
-        let arg = result.map_err(|error| match &report {
-            Some(report) => error.with_value_adapter_rejection(report.clone()),
-            None => error,
-        })?;
+        let (arg, diagnostics) = match resolution {
+            ValueReadPlanResolution::Applied(mut plan) => {
+                let diagnostics = std::mem::take(&mut plan.diagnostics);
+                (lower(self, Some(*plan))?, diagnostics)
+            }
+            ValueReadPlanResolution::Fallback(notes) => (lower(self, None)?, notes),
+            ValueReadPlanResolution::Rejected(report) => {
+                let arg = match lower(self, None) {
+                    Ok(arg) => arg,
+                    Err(source) => {
+                        return Err(CodeGenError::ValueAdapterFallback {
+                            source: Box::new(source),
+                            report,
+                        })
+                    }
+                };
+                let note = ghostscope_protocol::ValueDiagnostic {
+                    path: String::new(),
+                    type_name: report.type_name,
+                    reason: report.stage.diagnostic_reason(),
+                    detail: format!(
+                        "{}: {}",
+                        report.adapter.as_deref().unwrap_or("value adapter"),
+                        report.reason
+                    ),
+                };
+                (arg, vec![note])
+            }
+        };
         if matches!(
             self.trace_context.get_type(arg.type_index),
             Some(ghostscope_dwarf::TypeInfo::OptimizedOut { .. })
         ) {
             return Ok(arg);
-        }
-        if let Some(report) = report {
-            if let ghostscope_dwarf::ValueAdapterOutcome::Rejected { stage, reason } =
-                report.outcome
-            {
-                diagnostics.push(ghostscope_protocol::ValueDiagnostic {
-                    path: String::new(),
-                    type_name: report.qualified_type_name.unwrap_or(report.type_name),
-                    reason: stage.diagnostic_reason(),
-                    detail: format!(
-                        "{}: {reason}",
-                        report.adapter.as_deref().unwrap_or("value adapter")
-                    ),
-                });
-            }
         }
         Ok(self.diagnosed_arg(arg, diagnostics))
     }
@@ -503,13 +515,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         } else {
             ValueReadPlanResolution::default()
         };
-        let ValueReadPlanResolution {
-            plan: semantic_plan,
-            diagnostics,
-            rejection,
-        } = semantic_resolution;
-        let fallback_result = (|| {
-            let materialized = self.variable_read_plan_to_materialization(plan, pc_address)?;
+        self.lower_value_arg(semantic_resolution, |ctx, semantic_plan| {
+            let materialized = ctx.variable_read_plan_to_materialization(plan, pc_address)?;
             let display_name = display_name.unwrap_or_else(|| materialized.name.clone());
 
             match &materialized.materialization {
@@ -520,8 +527,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         name: materialized.name.clone(),
                     };
                     Ok(ComplexArg {
-                        var_name_index: self.trace_context.add_variable_name(display_name)?,
-                        type_index: self.trace_context.add_type(optimized_type)?,
+                        var_name_index: ctx.trace_context.add_variable_name(display_name)?,
+                        type_index: ctx.trace_context.add_type(optimized_type)?,
                         access_path: Vec::new(),
                         data_len: 0,
                         source: ComplexArgSource::ImmediateBytes { bytes: Vec::new() },
@@ -544,8 +551,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         Self::module_path_for_offsets(materialized.module_path.as_deref())?;
                     if let Some(semantic_plan) = semantic_plan {
                         let descriptor =
-                            self.resolve_planned_address(address, None, module_hint.as_deref())?;
-                        return self.complex_arg_from_value_read_plan(
+                            ctx.resolve_planned_address(address, None, module_hint.as_deref())?;
+                        return ctx.complex_arg_from_value_read_plan(
                             display_name,
                             dwarf_type,
                             descriptor,
@@ -557,8 +564,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         return Err(CodeGenError::TypeSizeNotAvailable(display_name));
                     }
                     Ok(ComplexArg {
-                        var_name_index: self.trace_context.add_variable_name(display_name)?,
-                        type_index: self.trace_context.add_type(dwarf_type.clone())?,
+                        var_name_index: ctx.trace_context.add_variable_name(display_name)?,
+                        type_index: ctx.trace_context.add_type(dwarf_type.clone())?,
                         access_path: Vec::new(),
                         data_len,
                         source: ComplexArgSource::RuntimeRead {
@@ -587,10 +594,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             && is_known_zero_sized_type(projected_type)
                         {
                             return Ok(ComplexArg {
-                                var_name_index: self
+                                var_name_index: ctx
                                     .trace_context
                                     .add_variable_name(display_name)?,
-                                type_index: self.trace_context.add_type_with_presentation(
+                                type_index: ctx.trace_context.add_type_with_presentation(
                                     projected_type.clone(),
                                     presentation.clone(),
                                 )?,
@@ -610,10 +617,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         let data_len = inline_view_data_len(&dwarf_type, output_type)?;
                         if data_len == 0 {
                             return Ok(ComplexArg {
-                                var_name_index: self
+                                var_name_index: ctx
                                     .trace_context
                                     .add_variable_name(display_name)?,
-                                type_index: self.trace_context.add_type_with_presentation(
+                                type_index: ctx.trace_context.add_type_with_presentation(
                                     output_type.clone(),
                                     presentation.clone(),
                                 )?,
@@ -623,16 +630,16 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                             });
                         }
                     }
-                    let value = self.variable_materialization_to_llvm_value(
+                    let value = ctx.variable_materialization_to_llvm_value(
                         &materialized,
                         pc_address,
                         None,
                     )?;
                     let value = match value {
                         BasicValueEnum::IntValue(value) => value,
-                        BasicValueEnum::PointerValue(value) => self
+                        BasicValueEnum::PointerValue(value) => ctx
                             .builder
-                            .build_ptr_to_int(value, self.context.i64_type(), "direct_ptr_to_i64")
+                            .build_ptr_to_int(value, ctx.context.i64_type(), "direct_ptr_to_i64")
                             .map_err(|e| CodeGenError::Builder(e.to_string()))?,
                         _ => {
                             return Err(CodeGenError::DwarfError(format!(
@@ -668,7 +675,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                     value
                                 } else {
                                     let shift = value.get_type().const_int(offset * 8, false);
-                                    self.builder
+                                    ctx.builder
                                         .build_right_shift(
                                             value,
                                             shift,
@@ -678,10 +685,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                         .map_err(|error| CodeGenError::Builder(error.to_string()))?
                                 };
                                 return Ok(ComplexArg {
-                                    var_name_index: self
+                                    var_name_index: ctx
                                         .trace_context
                                         .add_variable_name(display_name)?,
-                                    type_index: self.trace_context.add_type_with_presentation(
+                                    type_index: ctx.trace_context.add_type_with_presentation(
                                         projected_type,
                                         semantic_plan.presentation,
                                     )?,
@@ -704,10 +711,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                     )));
                                 }
                                 return Ok(ComplexArg {
-                                    var_name_index: self
+                                    var_name_index: ctx
                                         .trace_context
                                         .add_variable_name(display_name)?,
-                                    type_index: self.trace_context.add_type_with_presentation(
+                                    type_index: ctx.trace_context.add_type_with_presentation(
                                         output_type,
                                         semantic_plan.presentation,
                                     )?,
@@ -730,8 +737,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     }
                     let data_len = Self::compute_read_size_for_type(&dwarf_type).clamp(1, 8);
                     Ok(ComplexArg {
-                        var_name_index: self.trace_context.add_variable_name(display_name)?,
-                        type_index: self.trace_context.add_type(dwarf_type)?,
+                        var_name_index: ctx.trace_context.add_variable_name(display_name)?,
+                        type_index: ctx.trace_context.add_type(dwarf_type)?,
                         access_path: Vec::new(),
                         data_len,
                         source: ComplexArgSource::ComputedInt {
@@ -761,12 +768,12 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     }) = semantic_plan.as_ref()
                     {
                         if let Some(fields) = split_byte_fields(pieces, data, length)? {
-                            let max_len = self.compile_options.mem_dump_cap as usize;
+                            let max_len = ctx.compile_options.mem_dump_cap as usize;
                             let arg = ComplexArg {
-                                var_name_index: self
+                                var_name_index: ctx
                                     .trace_context
                                     .add_variable_name(display_name)?,
-                                type_index: self
+                                type_index: ctx
                                     .trace_context
                                     .add_type_with_presentation(dwarf_type, presentation.clone())?,
                                 access_path: Vec::new(),
@@ -780,15 +787,15 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                                     max_len,
                                 },
                             };
-                            return Ok(self.diagnosed_arg(arg, diagnostics.clone()));
+                            return Ok(ctx.diagnosed_arg(arg, diagnostics.clone()));
                         }
                     }
                     let data_len = usize::try_from(dwarf_type.size())
                         .map_err(|error| CodeGenError::DwarfError(error.to_string()))?;
-                    if data_len > self.compile_options.mem_dump_cap as usize {
+                    if data_len > ctx.compile_options.mem_dump_cap as usize {
                         return Err(CodeGenError::DwarfError(format!(
                             "split variable '{}' needs {data_len} bytes, exceeding ebpf.mem_dump_cap = {}",
-                            materialized.name, self.compile_options.mem_dump_cap,
+                            materialized.name, ctx.compile_options.mem_dump_cap,
                         )));
                     }
                     // Address-based adapters cannot follow a split descriptor.
@@ -797,8 +804,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         .composite_capture_type()
                         .map_err(|error| CodeGenError::DwarfError(error.to_string()))?;
                     Ok(ComplexArg {
-                        var_name_index: self.trace_context.add_variable_name(display_name)?,
-                        type_index: self.trace_context.add_type(capture_type)?,
+                        var_name_index: ctx.trace_context.add_variable_name(display_name)?,
+                        type_index: ctx.trace_context.add_type(capture_type)?,
                         access_path: Vec::new(),
                         data_len,
                         source: ComplexArgSource::Composite {
@@ -810,9 +817,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     })
                 }
             }
-        })();
-
-        self.finish_value_arg(fallback_result, diagnostics, rejection)
+        })
     }
 
     fn complex_arg_from_dynamic_lvalue(
@@ -835,18 +840,14 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 },
             });
         }
-        let ValueReadPlanResolution {
-            plan,
-            diagnostics,
-            rejection,
-        } = self.semantic_value_read_plan(
+        let semantic_resolution = self.semantic_value_read_plan(
             &lvalue.type_info.resolved_type,
             lvalue.type_info.type_module_path.as_deref(),
         )?;
-        let fallback_result = (|| {
+        self.lower_value_arg(semantic_resolution, |ctx, plan| {
             if let Some(plan) = plan {
-                return self.complex_arg_from_value_read_plan(
-                    self.expr_to_name(expr),
+                return ctx.complex_arg_from_value_read_plan(
+                    ctx.expr_to_name(expr),
                     lvalue.type_info.resolved_type.summary,
                     lvalue.address,
                     plan,
@@ -855,14 +856,14 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             let dwarf_type = lvalue.type_info.resolved_type.summary;
             let data_len = Self::compute_read_size_for_type(&dwarf_type);
             if data_len == 0 && !is_known_zero_sized_type(&dwarf_type) {
-                return Err(CodeGenError::TypeSizeNotAvailable(self.expr_to_name(expr)));
+                return Err(CodeGenError::TypeSizeNotAvailable(ctx.expr_to_name(expr)));
             }
 
             Ok(ComplexArg {
-                var_name_index: self
+                var_name_index: ctx
                     .trace_context
-                    .add_variable_name(self.expr_to_name(expr))?,
-                type_index: self.trace_context.add_type(dwarf_type)?,
+                    .add_variable_name(ctx.expr_to_name(expr))?,
+                type_index: ctx.trace_context.add_type(dwarf_type)?,
                 access_path: Vec::new(),
                 data_len,
                 source: ComplexArgSource::MemDump {
@@ -870,8 +871,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     len: data_len,
                 },
             })
-        })();
-        self.finish_value_arg(fallback_result, diagnostics, rejection)
+        })
     }
 
     fn complex_arg_from_cast_expr(
