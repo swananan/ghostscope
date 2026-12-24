@@ -1,6 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use ghostscope_compiler::{script::TracePattern, CompilationResult, TraceId, UProbeConfig};
-use ghostscope_process::module_probe::FileOffset;
+use ghostscope_process::module_probe::{FileOffset, ModuleProbe};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -41,10 +41,26 @@ pub(super) struct Module {
     pub display_ranges: Vec<ghostscope_dwarf::PreparedDisplayRange>,
 }
 
+/// The file used for replay stays open from identity verification through attach.
+pub(super) struct VerifiedModule {
+    path: String,
+    file: File,
+}
+
+impl VerifiedModule {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+}
+
 impl Module {
     pub fn capture(path: String) -> Result<Self> {
-        let sha256 = fingerprint(&mut open_regular_file(Path::new(&path))?)?;
-        let cookie = ghostscope_compiler::module_cookie_for_path(&path);
+        let (probe, mut file) = ModuleProbe::open_with_file(&path)?;
+        let sha256 = fingerprint(&mut file)?;
+        let cookie = probe.cookie();
         Ok(Self {
             path,
             sha256,
@@ -54,16 +70,19 @@ impl Module {
         })
     }
 
-    pub fn open_verified(&self, path: &str) -> Result<File> {
-        let mut file = open_regular_file(Path::new(path))
+    pub fn open_verified(&self, path: &str) -> Result<VerifiedModule> {
+        let (probe, mut file) = ModuleProbe::open_with_file(path)
             .with_context(|| format!("cannot open bundle module {path}"))?;
         ensure!(
             fingerprint(&mut file)? == self.sha256,
             "bundle module identity mismatch (SHA-256): {path}; prepare it again"
         );
-        ensure!(ghostscope_compiler::module_cookie_for_path(path) == self.cookie,
+        ensure!(probe.cookie() == self.cookie,
             "bundle module cookie mismatch: {path}; targets without a build ID must retain their file identity");
-        Ok(file)
+        Ok(VerifiedModule {
+            path: path.to_owned(),
+            file,
+        })
     }
 }
 
@@ -424,21 +443,17 @@ impl Bundle {
 
     pub fn into_compilation(
         self,
-        paths: &[String],
-        files: &[File],
+        modules: &[VerifiedModule],
         pid: Option<u32>,
     ) -> Result<CompilationResult> {
         let configs: Vec<_> = self
             .probes
             .into_iter()
             .map(|probe| {
-                let file = files
+                let module = modules
                     .get(probe.module)
-                    .context("missing probe module file")?;
-                let path = paths
-                    .get(probe.module)
-                    .context("missing probe module path")?;
-                let offset = FileOffset::from_file(file, probe.function_address)
+                    .context("missing verified probe module")?;
+                let offset = FileOffset::from_file(&module.file, probe.function_address)
                     .context("probe address has no file-backed byte")?;
                 ensure!(
                     offset.get() == probe.uprobe_offset,
@@ -471,7 +486,7 @@ impl Bundle {
                 }
                 Ok(UProbeConfig {
                     trace_pattern: TracePattern::Address(probe.function_address),
-                    binary_path: path.clone(),
+                    binary_path: module.path.clone(),
                     function_name: probe.function_name,
                     function_address: probe.function_address,
                     uprobe_offset: Some(offset),
@@ -491,7 +506,11 @@ impl Bundle {
             .collect::<Result<_>>()?;
         Ok(CompilationResult {
             trace_count: configs.len(),
-            target_info: paths.join(", "),
+            target_info: modules
+                .iter()
+                .map(VerifiedModule::path)
+                .collect::<Vec<_>>()
+                .join(", "),
             failed_targets: Vec::new(),
             next_available_trace_id: configs
                 .iter()
@@ -554,6 +573,27 @@ pub(super) fn open_regular_file(path: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_module_keeps_the_original_inode_after_replacement() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("module");
+        std::fs::write(&path, b"module without a build ID")?;
+        let name = path.to_str().unwrap();
+        let module = Module::capture(name.to_owned())?;
+        let verified = module.open_verified(name)?;
+        std::fs::rename(&path, dir.path().join("original"))?;
+        std::fs::write(&path, b"module without a build ID")?;
+        assert_ne!(verified.file().metadata()?.ino(), path.metadata()?.ino());
+        assert!(module
+            .open_verified(name)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cookie mismatch"));
+        Ok(())
+    }
 
     #[test]
     fn module_overrides_are_unique_and_probes_keep_their_module() -> Result<()> {
@@ -641,8 +681,16 @@ mod tests {
             .contains("module index"));
         bundle.probes[1].module = 1;
         let result = bundle.into_compilation(
-            &["/new/main".into(), "/new/library".into()],
-            &[file.try_clone()?, file],
+            &[
+                VerifiedModule {
+                    path: "/new/main".into(),
+                    file: file.try_clone()?,
+                },
+                VerifiedModule {
+                    path: "/new/library".into(),
+                    file,
+                },
+            ],
             Some(123),
         )?;
         assert_eq!(result.uprobe_configs[0].function_address, pc);
