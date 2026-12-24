@@ -92,11 +92,16 @@ pub struct ModuleProbe {
 impl ModuleProbe {
     pub fn open(module_path: &str) -> Result<Self> {
         let normalized_path = normalize_cookie_path(module_path);
-        let validated = validate_module_path(&normalized_path)?;
-        Self::from_validated_file(validated)
+        let (probe, _) = Self::open_with_file(&normalized_path)?;
+        Ok(probe)
     }
 
-    fn from_validated_file(validated: fs::File) -> Result<Self> {
+    /// Retain the same readable descriptor used for the cookie and ELF mapping.
+    pub fn open_with_file(path: &str) -> Result<(Self, fs::File)> {
+        Self::from_validated_file(validate_module_path(path)?)
+    }
+
+    fn from_validated_file(validated: fs::File) -> Result<(Self, fs::File)> {
         // Reopen the retained O_PATH descriptor, not a canonicalized pathname:
         // resolving /proc/<pid>/root in userspace can select a host-side file
         // instead of the target's file in another mount namespace. The retained
@@ -123,11 +128,14 @@ impl ModuleProbe {
         // concurrently modify the mapped file while the mapping is alive.
         let mmap = unsafe { MmapOptions::new().map(&file)? };
 
-        Ok(Self {
-            metadata_cookie,
-            metadata: meta,
-            mmap,
-        })
+        Ok((
+            Self {
+                metadata_cookie,
+                metadata: meta,
+                mmap,
+            },
+            file,
+        ))
     }
 
     /// Identity of the descriptor backing this mapping, not a later path lookup.
@@ -340,7 +348,12 @@ mod tests {
         std::fs::rename(&base, &replaced).unwrap();
         std::fs::write(&base, b"replacement module").unwrap();
 
-        let probe = ModuleProbe::from_validated_file(validated).unwrap();
+        let (probe, mut file) = ModuleProbe::from_validated_file(validated).unwrap();
+        assert_eq!(
+            std::io::read_to_string(&mut file).unwrap(),
+            "original module"
+        );
+        assert_eq!(file.metadata().unwrap().ino(), probe.metadata().ino());
         assert_eq!(&probe.mmap[..], b"original module");
         assert_ne!(
             probe.metadata().ino(),

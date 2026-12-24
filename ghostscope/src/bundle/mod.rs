@@ -139,7 +139,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     let mut bundle = Bundle::read(&args.bundle)?;
     let paths = bundle.resolve_module_paths(args.target.as_deref(), &args.module_paths)?;
     // Validate every module before starting sysmon or attaching any probe.
-    let files: Vec<File> = bundle
+    let verified: Vec<_> = bundle
         .modules
         .iter()
         .zip(&paths)
@@ -164,7 +164,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         .pid
         .map(|pid| -> Result<_> {
             let start_time = process_start_time(pid)?;
-            ensure_target_is_mapped(pid, &files[0])?;
+            ensure_target_is_mapped(pid, verified[0].file())?;
             Ok((pid, start_time))
         })
         .transpose()?;
@@ -175,7 +175,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         .map(|module| (module.cookie, std::mem::take(&mut module.display_ranges)))
         .collect();
     let script = std::mem::take(&mut bundle.script);
-    let compilation = bundle.into_compilation(&paths, &files, args.pid)?;
+    let compilation = bundle.into_compilation(&verified, args.pid)?;
 
     crate::util::ensure_privileges();
     let caps = if user.ebpf_config.sleepable_uprobe {
@@ -234,10 +234,14 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     crate::script::report_value_diagnostics(&compilation);
     // Attach through the retained descriptor, so a pathname replacement cannot
     // substitute another inode after the fingerprint/mapping checks.
-    let attach_targets: HashMap<String, String> = paths
+    let attach_targets: HashMap<String, String> = verified
         .iter()
-        .zip(&files)
-        .map(|(path, file)| (path.clone(), format!("/proc/self/fd/{}", file.as_raw_fd())))
+        .map(|module| {
+            (
+                module.path().to_owned(),
+                format!("/proc/self/fd/{}", module.file().as_raw_fd()),
+            )
+        })
         .collect();
     crate::script::load_compiled_script_for_cli(
         &script,
@@ -252,7 +256,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
             process_start_time(pid)? == start_time,
             "target process changed during bundle attachment"
         );
-        ensure_target_is_mapped(pid, &files[0])?;
+        ensure_target_is_mapped(pid, verified[0].file())?;
     }
     if config.script_status {
         eprintln!(
