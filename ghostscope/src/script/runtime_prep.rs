@@ -103,10 +103,7 @@ fn configure_target_mode_backtrace_pid_namespace(
         }
     };
 
-    let Some(pid_ns) = pid_views
-        .pid_ns
-        .filter(|pid_ns| pid_ns.helper_dev_inode().is_some())
-    else {
+    let Some(pid_ns) = pid_views.helper_pid_ns() else {
         tracing::debug!(
             "target-mode backtrace PID namespace remains unchanged: no helper-usable namespace for proc pid {}",
             proc_pid
@@ -117,9 +114,7 @@ fn configure_target_mode_backtrace_pid_namespace(
     compile_options.proc_offsets_pid_ns = Some(pid_ns);
     record_target_mode_pid_aliases(session, *proc_pid, &pid_views);
 
-    let (pid_ns_dev, pid_ns_inode) = pid_ns
-        .helper_dev_inode()
-        .expect("filtered to helper-usable pid namespace");
+    let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
     info!(
         "target-mode proc_module_offsets PID namespace configured from target PID {}: ns_dev={} ns_inode={}",
         proc_pid, pid_ns_dev, pid_ns_inode

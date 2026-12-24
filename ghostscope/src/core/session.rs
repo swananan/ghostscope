@@ -13,7 +13,7 @@ use ghostscope_dwarf::{
     RuntimeBacktraceLoadBudget,
 };
 use ghostscope_process::{
-    PidFilterSpec, PidNamespaceId, ProcessManager, ProcessManagerSnapshot,
+    HelperPidNamespace, PidFilterSpec, ProcessManager, ProcessManagerSnapshot,
     ProcessManagerSnapshotReader, ProcessSysmon, SysmonConfig, SysmonEventMask,
 };
 use ghostscope_protocol::{ParsedInstruction, ParsedTraceEvent};
@@ -410,7 +410,7 @@ fn spawn_backtrace_discovery(
 fn sysmon_watch_from_config(
     config: &ResolvedConfig,
     fallback_host_pid: Option<u32>,
-) -> (Option<u32>, Option<PidNamespaceId>) {
+) -> (Option<u32>, Option<HelperPidNamespace>) {
     match config.runtime.pid_filter_spec {
         Some(PidFilterSpec::NamespaceTgid { filter_pid, pid_ns }) => {
             (Some(filter_pid), Some(pid_ns))

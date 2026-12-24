@@ -3,7 +3,7 @@ use crate::{
     offsets::{PidOffsetsEntry, ProcessManager},
     pid::{
         resolve_event_pid_for_proc, resolve_proc_pid_for_event, runtime_pid_candidates_for_proc,
-        EventProcPidResolver, PidNamespaceId,
+        EventProcPidResolver, HelperPidNamespace,
     },
     pinned_bpf_maps,
     proc_maps::{
@@ -221,9 +221,9 @@ pub struct SysmonConfig {
     /// Optional event PID to watch. `None` means system-wide.
     pub watched_pid: Option<u32>,
     /// Optional PID namespace for interpreting `watched_pid`.
-    pub watched_pid_ns: Option<PidNamespaceId>,
+    pub watched_pid_ns: Option<HelperPidNamespace>,
     /// Optional PID namespace for reporting target-mode event TGIDs.
-    pub event_pid_ns: Option<PidNamespaceId>,
+    pub event_pid_ns: Option<HelperPidNamespace>,
     /// Optional `/proc` PID corresponding to `watched_pid`.
     pub watched_proc_pid: Option<u32>,
 }

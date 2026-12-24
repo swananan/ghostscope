@@ -166,10 +166,7 @@ fn namespace_pid_filter_reuses_entry_stack_before_accumulation_buffer_lookup() {
     let opts = CompileOptions {
         pid_filter_spec: Some(crate::PidFilterSpec::NamespaceTgid {
             filter_pid: 42,
-            pid_ns: crate::PidNamespaceId {
-                dev: Some(1),
-                inode: 2,
-            },
+            pid_ns: crate::HelperPidNamespace { dev: 1, inode: 2 },
         }),
         ..CompileOptions::default()
     };

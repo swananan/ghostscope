@@ -170,8 +170,8 @@ pub(super) fn configure_sysmon_event_filter(
     event_mask: SysmonEventMask,
     map_change_unfiltered: bool,
     watched_pid: Option<u32>,
-    watched_pid_ns: Option<PidNamespaceId>,
-    event_pid_ns: Option<PidNamespaceId>,
+    watched_pid_ns: Option<HelperPidNamespace>,
+    event_pid_ns: Option<HelperPidNamespace>,
 ) -> anyhow::Result<()> {
     use aya::maps::Array;
 
@@ -219,7 +219,7 @@ pub(super) fn configure_sysmon_event_filter(
     }
 
     let watched_pid_ns = watched_pid.and(watched_pid_ns);
-    let ns_spec = watched_pid_ns.and_then(|pid_ns| pid_ns.helper_dev_inode());
+    let ns_spec = watched_pid_ns.map(HelperPidNamespace::dev_inode);
     let (ns_dev, ns_ino) = ns_spec.unwrap_or((0, 0));
 
     if let Some(map) = bpf.map_mut("sysmon_watched_pid_ns_dev") {
@@ -249,7 +249,7 @@ pub(super) fn configure_sysmon_event_filter(
         );
     }
 
-    let event_ns_spec = event_pid_ns.and_then(|pid_ns| pid_ns.helper_dev_inode());
+    let event_ns_spec = event_pid_ns.map(HelperPidNamespace::dev_inode);
     let (event_ns_dev, event_ns_ino) = event_ns_spec.unwrap_or((0, 0));
 
     if let Some(map) = bpf.map_mut("sysmon_event_pid_ns_dev") {

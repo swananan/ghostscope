@@ -9,7 +9,9 @@ use ebpf::context::CodeGenError;
 pub use ghostscope_dwarf::RuntimeCapabilities;
 use ghostscope_dwarf::{BpfRecoveryKind, BpfRecoveryPlan, CompactUnwindRow};
 use ghostscope_process::module_probe;
-pub use ghostscope_process::{module_probe::FileOffset, PidFilterSpec, PidNamespaceId};
+pub use ghostscope_process::{
+    module_probe::FileOffset, HelperPidNamespace, PidFilterSpec, PidNamespaceId,
+};
 use script::parser::ParseError;
 use std::borrow::Cow;
 use tracing::info;
@@ -218,7 +220,7 @@ pub struct CompileOptions {
     pub pid_filter_spec: Option<PidFilterSpec>,
     /// Optional PID namespace context used by special vars like `$pid`/`$tid`.
     /// This is independent of PID filtering and is primarily for `-t` mode.
-    pub special_pid_ns: Option<PidNamespaceId>,
+    pub special_pid_ns: Option<HelperPidNamespace>,
     /// Optional PID namespace context used by `proc_module_offsets` lookups.
     ///
     /// In `-p` mode this only switches to the target PID-namespace view when
@@ -229,7 +231,7 @@ pub struct CompileOptions {
     ///
     /// In `-t` mode we continue to use GhostScope's own `/proc` view, because
     /// offsets are discovered from `/proc/<pid>/maps` in that namespace.
-    pub proc_offsets_pid_ns: Option<PidNamespaceId>,
+    pub proc_offsets_pid_ns: Option<HelperPidNamespace>,
     /// Optional original `-p` input PID for `$input_pid`.
     /// This is only available in `-p` mode.
     pub input_pid: Option<u32>,

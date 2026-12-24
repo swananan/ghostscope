@@ -1,4 +1,4 @@
-use super::{PidNamespaceId, PidViews};
+use super::{HelperPidNamespace, PidViews};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PidFilterSpec {
@@ -7,7 +7,7 @@ pub enum PidFilterSpec {
     /// Compare against TGID in a specific PID namespace via `bpf_get_ns_current_pid_tgid`.
     NamespaceTgid {
         filter_pid: u32,
-        pid_ns: PidNamespaceId,
+        pid_ns: HelperPidNamespace,
     },
 }
 
@@ -22,8 +22,8 @@ pub struct RuntimePidPlanInput<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RuntimePidPlan {
     pub pid_filter: Option<PidFilterSpec>,
-    pub special_vars_pid_ns: Option<PidNamespaceId>,
-    pub proc_offsets_pid_ns: Option<PidNamespaceId>,
+    pub special_vars_pid_ns: Option<HelperPidNamespace>,
+    pub proc_offsets_pid_ns: Option<HelperPidNamespace>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,100 +36,59 @@ pub fn build_runtime_pid_plan(
 ) -> Result<RuntimePidPlan, PidModeFailFast> {
     let mut plan = RuntimePidPlan::default();
 
-    if let Some(pid_views) = input.target_pid_views {
-        if should_fail_fast_pid_mode(pid_views, input.in_container, input.helper_supported) {
-            return Err(PidModeFailFast {
-                proc_pid: pid_views.proc_pid,
-            });
-        }
+    let target_ns = input
+        .target_pid_views
+        .filter(|_| input.helper_supported)
+        .and_then(PidViews::helper_pid_ns);
 
-        let ns_context_needed =
-            pid_ns_context_needed(pid_views, input.in_container, input.helper_supported);
-
-        plan.pid_filter = if ns_context_needed && input.helper_supported {
-            helper_pid_ns(pid_views)
-                .map(|pid_ns| PidFilterSpec::NamespaceTgid {
-                    filter_pid: pid_views.container_pid.unwrap_or(pid_views.proc_pid),
+    if let Some(views) = input.target_pid_views {
+        // A single NSpid in a private namespace may only be the local PID.
+        // The caller's namespace can supply special variables, but cannot
+        // establish the target's host TGID.
+        plan.pid_filter = Some(match target_ns {
+            Some(pid_ns) if input.in_container || views.host_pid != views.proc_pid => {
+                PidFilterSpec::NamespaceTgid {
+                    filter_pid: views.container_pid.unwrap_or(views.proc_pid),
                     pid_ns,
+                }
+            }
+            _ if !input.in_container
+                || views.has_explicit_host_mapping()
+                || views.is_initial_pid_namespace() =>
+            {
+                PidFilterSpec::HostTgid {
+                    filter_pid: views.host_pid,
+                }
+            }
+            _ => {
+                return Err(PidModeFailFast {
+                    proc_pid: views.proc_pid,
                 })
-                .or(Some(PidFilterSpec::HostTgid {
-                    filter_pid: pid_views.host_pid,
-                }))
-        } else {
-            Some(PidFilterSpec::HostTgid {
-                filter_pid: pid_views.host_pid,
-            })
-        };
+            }
+        });
     }
 
     if input.helper_supported {
-        let self_pid_ns_for_target_mode = input
-            .target_pid_views
-            .is_none()
-            .then_some(input.self_pid_views.and_then(helper_pid_ns))
-            .flatten();
-        let self_pid_ns_for_container_fallback = input
-            .in_container
-            .then_some(input.self_pid_views.and_then(helper_pid_ns))
-            .flatten();
-
-        plan.special_vars_pid_ns = input
-            .target_pid_views
-            .and_then(helper_pid_ns)
-            .or_else(|| self_pid_ns_for_target_mode.or(self_pid_ns_for_container_fallback));
-
-        plan.proc_offsets_pid_ns = input
-            .target_pid_views
-            .and_then(|pid_views| {
-                should_use_target_proc_offsets_pid_ns(pid_views, plan.pid_filter.as_ref())
-                    .then_some(helper_pid_ns(pid_views))
-                    .flatten()
-            })
-            .or_else(|| self_pid_ns_for_target_mode.or(self_pid_ns_for_container_fallback));
+        let fallback = if input.target_pid_views.is_none() || input.in_container {
+            input.self_pid_views.and_then(PidViews::helper_pid_ns)
+        } else {
+            None
+        };
+        plan.special_vars_pid_ns = target_ns.or(fallback);
+        // Use the target namespace for offsets only when filtering by its local TGID.
+        plan.proc_offsets_pid_ns = match plan.pid_filter {
+            Some(PidFilterSpec::NamespaceTgid { pid_ns, .. }) => Some(pid_ns),
+            _ => fallback,
+        };
     }
 
     Ok(plan)
 }
 
-fn pid_ns_context_needed(pid_views: &PidViews, in_container: bool, helper_supported: bool) -> bool {
-    // We need namespace-aware filtering in two cases:
-    // 1) `proc_pid` and `host_pid` differ (cross-namespace mapping is explicit),
-    // 2) running in a container and the helper is available, even if NSpid only has one value.
-    //    In private PID namespaces, single-value NSpid cannot prove host TGID equality.
-    pid_views.host_pid != pid_views.proc_pid || (in_container && helper_supported)
-}
-
-fn helper_pid_ns(pid_views: &PidViews) -> Option<PidNamespaceId> {
-    pid_views.pid_ns.filter(|pid_ns| pid_ns.dev.is_some())
-}
-
-fn should_use_target_proc_offsets_pid_ns(
-    pid_views: &PidViews,
-    pid_filter: Option<&PidFilterSpec>,
-) -> bool {
-    match pid_filter {
-        Some(PidFilterSpec::NamespaceTgid { filter_pid, .. }) => {
-            pid_views.container_pid == Some(*filter_pid) || pid_views.proc_pid == *filter_pid
-        }
-        _ => false,
-    }
-}
-
-fn should_fail_fast_pid_mode(
-    pid_views: &PidViews,
-    in_container: bool,
-    helper_supported: bool,
-) -> bool {
-    in_container
-        && !helper_supported
-        && !pid_views.has_explicit_host_mapping()
-        && !pid_views.is_initial_pid_namespace()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PidResolveSource, INITIAL_PID_NAMESPACE_INO};
+    use crate::{PidNamespaceId, PidResolveSource, INITIAL_PID_NAMESPACE_INO};
 
     fn make_pid_views(proc_pid: u32, host_pid: u32) -> PidViews {
         PidViews {
@@ -187,26 +146,70 @@ mod tests {
             plan.pid_filter,
             Some(PidFilterSpec::NamespaceTgid {
                 filter_pid: 17,
-                pid_ns: PidNamespaceId {
-                    dev: Some(1),
-                    inode: 2,
-                },
+                pid_ns: HelperPidNamespace { dev: 1, inode: 2 },
             })
         );
         assert_eq!(
             plan.special_vars_pid_ns,
-            Some(PidNamespaceId {
-                dev: Some(1),
-                inode: 2,
-            })
+            Some(HelperPidNamespace { dev: 1, inode: 2 })
         );
         assert_eq!(
             plan.proc_offsets_pid_ns,
-            Some(PidNamespaceId {
-                dev: Some(1),
-                inode: 2,
-            })
+            Some(HelperPidNamespace { dev: 1, inode: 2 })
         );
+    }
+
+    #[test]
+    fn inode_only_namespace_can_use_an_explicit_host_mapping() {
+        let mut views = make_pid_views(321, 4321);
+        views.nspid_chain = Some(vec![4321, 321]);
+        views.pid_ns = Some(PidNamespaceId {
+            dev: None,
+            inode: 2,
+        });
+        let plan = build_runtime_pid_plan(RuntimePidPlanInput {
+            target_pid_views: Some(&views),
+            self_pid_views: None,
+            in_container: true,
+            helper_supported: true,
+        })
+        .unwrap();
+        assert_eq!(
+            plan.pid_filter,
+            Some(PidFilterSpec::HostTgid { filter_pid: 4321 })
+        );
+        assert_eq!(plan.special_vars_pid_ns, None);
+        assert_eq!(plan.proc_offsets_pid_ns, None);
+    }
+
+    #[test]
+    fn helper_support_alone_cannot_establish_a_host_pid_in_a_private_namespace() {
+        let mut target = make_pid_views(17, 17);
+        target.nspid_chain = Some(vec![17]);
+        target.container_pid = Some(17);
+        let mut caller = make_pid_views(2, 2);
+        caller.pid_ns = Some(PidNamespaceId {
+            dev: Some(4),
+            inode: 42,
+        });
+        for namespace in [
+            None,
+            Some(PidNamespaceId {
+                dev: None,
+                inode: 42,
+            }),
+        ] {
+            target.pid_ns = namespace;
+            assert_eq!(
+                build_runtime_pid_plan(RuntimePidPlanInput {
+                    target_pid_views: Some(&target),
+                    self_pid_views: Some(&caller),
+                    in_container: true,
+                    helper_supported: true,
+                }),
+                Err(PidModeFailFast { proc_pid: 17 })
+            );
+        }
     }
 
     #[test]
@@ -232,8 +235,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(plan.pid_filter, None);
-        assert_eq!(plan.special_vars_pid_ns, self_pid_views.pid_ns);
-        assert_eq!(plan.proc_offsets_pid_ns, self_pid_views.pid_ns);
+        assert_eq!(plan.special_vars_pid_ns, self_pid_views.helper_pid_ns());
+        assert_eq!(plan.proc_offsets_pid_ns, self_pid_views.helper_pid_ns());
     }
 
     #[test]
@@ -259,8 +262,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(plan.pid_filter, None);
-        assert_eq!(plan.special_vars_pid_ns, self_pid_views.pid_ns);
-        assert_eq!(plan.proc_offsets_pid_ns, self_pid_views.pid_ns);
+        assert_eq!(plan.special_vars_pid_ns, self_pid_views.helper_pid_ns());
+        assert_eq!(plan.proc_offsets_pid_ns, self_pid_views.helper_pid_ns());
     }
 
     #[test]

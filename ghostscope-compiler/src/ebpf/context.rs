@@ -941,11 +941,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         match spec {
             crate::PidFilterSpec::HostTgid { filter_pid } => self.add_host_pid_filter(filter_pid),
             crate::PidFilterSpec::NamespaceTgid { filter_pid, pid_ns } => {
-                let (pid_ns_dev, pid_ns_inode) = pid_ns.helper_dev_inode().ok_or_else(|| {
-                    CodeGenError::LLVMError(
-                        "Namespace TGID filter requires pid namespace device id".to_string(),
-                    )
-                })?;
+                let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
                 self.add_namespace_pid_filter(filter_pid, pid_ns_dev, pid_ns_inode)
             }
         }
