@@ -1,7 +1,8 @@
 use crate::proc_maps::{is_filtered_module_prefix, normalize_mapped_module_path};
 use anyhow::Result;
 use memmap2::{Mmap, MmapOptions};
-use object::Object;
+use object::read::elf::{FileHeader, ProgramHeader};
+use object::{Object, ReadCache, ReadRef};
 use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::os::fd::AsRawFd;
@@ -11,7 +12,63 @@ use std::path::Path;
 
 /// Absolute byte offset in an ELF file, used for uprobe attachment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileOffset(pub u64);
+pub struct FileOffset(u64);
+
+impl FileOffset {
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Resolve a PC using the same open descriptor that will be used for attachment.
+    pub fn from_file(file: &fs::File, pc: u64) -> Option<Self> {
+        Self::from_vaddr(&ReadCache::new(file), pc)
+    }
+
+    /// Only the file-backed prefix of a load segment can supply a uprobe offset.
+    /// Read program headers only, so replay does not depend on section metadata.
+    pub fn from_vaddr<'a>(data: impl ReadRef<'a>, pc: u64) -> Option<Self> {
+        use object::{elf, Endianness, FileKind};
+        match FileKind::parse(data).ok()? {
+            FileKind::Elf32 => Self::from_elf::<elf::FileHeader32<Endianness>>(data, pc),
+            FileKind::Elf64 => Self::from_elf::<elf::FileHeader64<Endianness>>(data, pc),
+            _ => None,
+        }
+    }
+
+    fn from_elf<'a, H: FileHeader>(data: impl ReadRef<'a>, pc: u64) -> Option<Self> {
+        let header = H::parse(data).ok()?;
+        let endian = header.endian().ok()?;
+        let segments = header.program_headers(endian, data).ok()?;
+        let len = data.len().ok()?;
+        segments
+            .iter()
+            .filter(|s| s.p_type(endian) == object::elf::PT_LOAD)
+            .find_map(|s| {
+                Self::in_segment(
+                    pc,
+                    s.p_vaddr(endian).into(),
+                    s.p_memsz(endian).into(),
+                    s.file_range(endian),
+                    len,
+                )
+            })
+    }
+
+    fn in_segment(
+        pc: u64,
+        start: u64,
+        mem_size: u64,
+        (offset, size): (u64, u64),
+        len: u64,
+    ) -> Option<Self> {
+        let delta = pc.checked_sub(start)?;
+        if delta >= mem_size || delta >= size {
+            return None;
+        }
+        let byte = offset.checked_add(delta)?;
+        (byte < len).then_some(Self(byte))
+    }
+}
 
 impl std::fmt::LowerHex for FileOffset {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -180,6 +237,21 @@ fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn offsets_require_file_backed_bytes_inside_the_mapping() {
+        let resolve = |pc| FileOffset::in_segment(pc, 0x4000, 0x200, (0x100, 0x80), 0x1000);
+        assert_eq!(resolve(0x3fff), None);
+        assert_eq!(resolve(0x4000), Some(FileOffset(0x100)));
+        assert_eq!(resolve(0x407f), Some(FileOffset(0x17f)));
+        assert_eq!(resolve(0x4080), None); // first zero-filled byte
+        assert_eq!(FileOffset::in_segment(1, 0, 1, (0, 2), 2), None);
+        assert_eq!(FileOffset::in_segment(1, 0, 2, (0, 2), 1), None);
+        assert_eq!(
+            FileOffset::in_segment(1, 0, 2, (u64::MAX, 2), u64::MAX),
+            None
+        );
+    }
 
     #[test]
     fn cookie_path_fallback_normalizes_equivalent_paths() {

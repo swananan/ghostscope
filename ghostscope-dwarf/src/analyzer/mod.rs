@@ -1070,7 +1070,7 @@ impl DwarfAnalyzer {
     }
 
     /// Convert a module-relative virtual address (DWARF PC) to an ELF file offset
-    /// Returns None if the module is unknown or the address is not within a PT_LOAD segment
+    /// Returns None if the module is unknown or the address has no file-backed PT_LOAD byte
     pub fn vaddr_to_file_offset<P: AsRef<std::path::Path>>(
         &self,
         module_path: P,
