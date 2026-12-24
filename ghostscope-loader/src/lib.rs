@@ -420,6 +420,26 @@ pub struct RuntimePidBinding {
     pub offsets_namespace: (u64, u64),
 }
 
+struct EventOutput {
+    map: EventMap,
+    parser: StreamingTraceParser,
+    loss_counters: Option<PerCpuArray<MapData, u64>>,
+}
+
+/// Detaching removes only the link. Queued events and the reattach target survive.
+struct UprobeAttachment {
+    params: UprobeAttachmentParams,
+    output: EventOutput,
+    link: Option<UProbeLinkId>,
+}
+
+fn loaded_uprobe<'a>(bpf: &'a mut Ebpf, name: &str) -> Result<&'a mut UProbe> {
+    bpf.program_mut(name)
+        .ok_or_else(|| LoaderError::Generic(format!("Program '{name}' not found")))?
+        .try_into()
+        .map_err(|e| LoaderError::Generic(format!("Program '{name}' is not a UProbe: {e:?}")))
+}
+
 /// Main eBPF program loader and manager
 ///
 /// Manages the lifecycle of eBPF programs and provides methods for:
@@ -430,18 +450,9 @@ pub struct RuntimePidBinding {
 pub struct GhostScopeLoader {
     /// Loaded eBPF program
     bpf: Ebpf,
-    /// Event output map (RingBuf or PerfEventArray)
-    event_map: Option<EventMap>,
-    /// eBPF-side output helper failure counters.
-    event_loss_counters: Option<PerCpuArray<MapData, u64>>,
+    attachment: Option<UprobeAttachment>,
     /// ProgramArray holding bt tail-call targets.
     bt_prog_array: Option<ProgramArray<MapData>>,
-    /// Active uprobe link
-    uprobe_link: Option<UProbeLinkId>,
-    /// Stored parameters for re-attaching uprobe
-    attachment_params: Option<UprobeAttachmentParams>,
-    /// Streaming parser for trace events
-    parser: StreamingTraceParser,
     /// String table and metadata for parsing trace events
     trace_context: Option<TraceContext>,
     /// Optional override for PerfEventArray page count (per CPU buffer size in pages)
@@ -458,11 +469,16 @@ impl std::fmt::Debug for GhostScopeLoader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GhostScopeLoader")
             .field("bpf", &"<eBPF object>")
-            .field("event_map", &self.event_map.is_some())
-            .field("event_loss_counters", &self.event_loss_counters.is_some())
+            .field(
+                "event_loss_counters",
+                &self
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|a| a.output.loss_counters.is_some()),
+            )
             .field("bt_prog_array", &self.bt_prog_array.is_some())
-            .field("uprobe_attached", &self.uprobe_link.is_some())
-            .field("attachment_params", &self.attachment_params.is_some())
+            .field("uprobe_attached", &self.is_uprobe_attached())
+            .field("attachment_params", &self.attachment.is_some())
             .field(
                 "backtrace_unwind_row_count",
                 &self.backtrace_unwind_row_count,
@@ -643,12 +659,8 @@ impl GhostScopeLoader {
                 info!("Successfully loaded eBPF program");
                 let mut loader = Self {
                     bpf,
-                    event_map: None,
-                    event_loss_counters: None,
+                    attachment: None,
                     bt_prog_array: None,
-                    uprobe_link: None,
-                    attachment_params: None,
-                    parser: StreamingTraceParser::new(),
                     trace_context: None,
                     perf_page_count: None,
                     backtrace_unwind_row_count: 0,
@@ -764,6 +776,11 @@ impl GhostScopeLoader {
         pid: Option<i32>,
         program_name: Option<&str>,
     ) -> Result<()> {
+        if self.attachment.is_some() {
+            return Err(LoaderError::Generic(
+                "Uprobe already initialized. Use reattach_uprobe to enable it again.".into(),
+            ));
+        }
         info!("attach_uprobe called with offset: {:?}", offset);
         if let Some(offset) = offset {
             info!(
@@ -896,6 +913,9 @@ impl GhostScopeLoader {
             }
         }
 
+        // Finish all fallible output setup before enabling the probe.
+        let output = self.prepare_event_output()?;
+        let program = loaded_uprobe(&mut self.bpf, &program_name)?;
         // Attach the uprobe using Aya API via a compatibility helper
         // so argument ordering stays explicit regardless of Aya version.
         let attach_location = match offset {
@@ -918,15 +938,18 @@ impl GhostScopeLoader {
                     );
                 }
 
-                // Store the link handle and attachment parameters for later use
-                self.uprobe_link = Some(link);
-                self.attachment_params = Some(UprobeAttachmentParams {
-                    target_binary: target_binary.to_string(),
-                    function_name: function_name.to_string(),
-                    offset,
-                    pid,
-                    program_name,
+                self.attachment = Some(UprobeAttachment {
+                    params: UprobeAttachmentParams {
+                        target_binary: target_binary.to_string(),
+                        function_name: function_name.to_string(),
+                        offset,
+                        pid,
+                        program_name,
+                    },
+                    output,
+                    link: Some(link),
                 });
+                Ok(())
             }
             Err(e) => {
                 if let Some(offset) = offset {
@@ -954,11 +977,12 @@ impl GhostScopeLoader {
                     }
                 }
 
-                return Err(LoaderError::Program(e));
+                Err(LoaderError::Program(e))
             }
         }
+    }
 
-        // Initialize event map after successful attachment
+    fn prepare_event_output(&mut self) -> Result<EventOutput> {
         // Try RingBuf first, fall back to PerfEventArray
         let event_map = if let Some(map) = self.bpf.take_map("ringbuf") {
             info!("Initializing RingBuf event map");
@@ -1055,7 +1079,7 @@ impl GhostScopeLoader {
             ));
         };
 
-        self.event_loss_counters = if let Some(map) = self.bpf.take_map("event_loss_counters") {
+        let loss_counters = if let Some(map) = self.bpf.take_map("event_loss_counters") {
             info!("Initializing eBPF event loss counter map");
             Some(map.try_into().map_err(|e| {
                 LoaderError::Generic(format!("Failed to convert event_loss_counters map: {e}"))
@@ -1076,80 +1100,38 @@ impl GhostScopeLoader {
                 ghostscope_protocol::EventSource::PerfEventArray
             }
         };
-        self.parser = StreamingTraceParser::with_event_source(event_source);
+        Ok(EventOutput {
+            map: event_map,
+            parser: StreamingTraceParser::with_event_source(event_source),
+            loss_counters,
+        })
+    }
 
-        self.event_map = Some(event_map);
-        info!("Event map initialized");
-
+    /// Disable tracing while retaining the event buffers and reattachment parameters.
+    pub fn detach_uprobe(&mut self) -> Result<()> {
+        let Some(attachment) = self.attachment.as_mut() else {
+            return Ok(());
+        };
+        let program = loaded_uprobe(&mut self.bpf, &attachment.params.program_name)?;
+        if let Some(link) = attachment.link.take() {
+            program.detach(link).map_err(LoaderError::Program)?;
+            info!("Uprobe detached successfully");
+        }
         Ok(())
     }
 
-    /// Detach the uprobe (disable tracing) while keeping eBPF resources loaded
-    /// This allows the trace to be quickly re-enabled later
-    pub fn detach_uprobe(&mut self) -> Result<()> {
-        if let Some(link_id) = self.uprobe_link.take() {
-            if let Some(params) = &self.attachment_params {
-                info!("Detaching uprobe...");
-
-                // Get the program to detach the link
-                let program_ref = self.bpf.program_mut(&params.program_name).ok_or_else(|| {
-                    let program_name = &params.program_name;
-                    LoaderError::Generic(format!("Program '{program_name}' not found"))
-                })?;
-
-                let program: &mut UProbe = program_ref.try_into().map_err(|e| {
-                    let program_name = &params.program_name;
-                    LoaderError::Generic(format!("Program '{program_name}' is not a UProbe: {e:?}"))
-                })?;
-
-                // Detach the uprobe using the link ID
-                program.detach(link_id).map_err(LoaderError::Program)?;
-
-                info!("Uprobe detached successfully");
-                Ok(())
-            } else {
-                error!("No attachment parameters stored");
-                Err(LoaderError::Generic(
-                    "No attachment parameters stored".to_string(),
-                ))
-            }
-        } else {
-            warn!("No uprobe attached, nothing to detach");
-            Ok(())
-        }
-    }
-
-    /// Reattach the uprobe (re-enable tracing) using previously stored parameters
-    /// This requires that attach_uprobe was called previously to store the parameters
+    /// Re-enable tracing with the original parameters and event buffers.
     pub fn reattach_uprobe(&mut self) -> Result<()> {
-        if self.uprobe_link.is_some() {
-            info!("Uprobe already attached");
+        let attachment = self.attachment.as_mut().ok_or_else(|| {
+            LoaderError::Generic(
+                "No attachment parameters stored. Call attach_uprobe first.".into(),
+            )
+        })?;
+        if attachment.link.is_some() {
             return Ok(());
         }
-
-        let params = self
-            .attachment_params
-            .as_ref()
-            .ok_or_else(|| {
-                LoaderError::Generic(
-                    "No attachment parameters stored. Call attach_uprobe first.".to_string(),
-                )
-            })?
-            .clone();
-
-        info!("Reattaching uprobe with stored parameters...");
-
-        // Get the program directly (it's already loaded)
-        let program_ref = self.bpf.program_mut(&params.program_name).ok_or_else(|| {
-            LoaderError::Generic(format!("Program '{}' not found", params.program_name))
-        })?;
-
-        let program: &mut UProbe = program_ref.try_into().map_err(|e| {
-            LoaderError::Generic(format!(
-                "Program '{}' is not a UProbe: {:?}",
-                params.program_name, e
-            ))
-        })?;
+        let params = &attachment.params;
+        let program = loaded_uprobe(&mut self.bpf, &params.program_name)?;
 
         // Attach the uprobe directly (don't load - it's already loaded)
         let attach_location = match params.offset {
@@ -1173,7 +1155,7 @@ impl GhostScopeLoader {
                 }
 
                 // Store the new link handle
-                self.uprobe_link = Some(link);
+                attachment.link = Some(link);
                 Ok(())
             }
             Err(e) => {
@@ -1185,40 +1167,26 @@ impl GhostScopeLoader {
 
     /// Check if the uprobe is currently attached
     pub fn is_uprobe_attached(&self) -> bool {
-        self.uprobe_link.is_some()
+        self.attachment
+            .as_ref()
+            .is_some_and(|attachment| attachment.link.is_some())
     }
 
-    /// Completely destroy this loader and all associated resources
-    /// This detaches any attached uprobes and clears all eBPF resources
-    /// After calling this, the loader cannot be reused
-    pub fn destroy(&mut self) -> Result<()> {
-        info!("Destroying GhostScopeLoader and all associated resources");
-
-        // First detach uprobe if attached
-        if self.uprobe_link.is_some() {
-            if let Err(e) = self.detach_uprobe() {
-                warn!("Failed to detach uprobe during destroy: {}", e);
-                // Continue with destruction even if detach fails
-            }
+    /// Release the event registrations before dropping the remaining eBPF resources.
+    pub fn destroy(mut self) -> Result<()> {
+        // Dropping Ebpf also releases its links. A failed explicit detach must
+        // not leave the manager tracking an actor that has already exited.
+        if let Err(err) = self.detach_uprobe() {
+            warn!("Failed to detach uprobe during destroy: {err}");
         }
-
-        // Clear attachment parameters
-        self.attachment_params = None;
-
-        // Clear event map reference (this doesn't destroy the actual eBPF map,
-        // but removes our handle to it)
-        self.event_map = None;
-
-        // Note: The eBPF programs and maps will be automatically cleaned up
-        // when the `bpf` field is dropped (when this struct is dropped)
-
-        info!("GhostScopeLoader destroyed successfully");
+        self.attachment = None;
         Ok(())
     }
 
     /// Get current attachment status information
     pub fn get_attachment_info(&self) -> Option<String> {
-        if let Some(params) = &self.attachment_params {
+        if let Some(attachment) = &self.attachment {
+            let params = &attachment.params;
             if let Some(offset) = params.offset {
                 Some(format!(
                     "{}:{} (offset: 0x{:x}, pid: {:?}) - {}",
@@ -1262,13 +1230,14 @@ impl GhostScopeLoader {
             )
         })?;
 
-        let event_map = self.event_map.as_mut().ok_or_else(|| {
+        let attachment = self.attachment.as_mut().ok_or_else(|| {
             LoaderError::Generic("Event map not initialized. Call attach_uprobe first.".to_string())
         })?;
 
         let mut events = Vec::with_capacity(MAX_EVENTS_PER_WAIT.min(128));
 
-        match event_map {
+        let EventOutput { map, parser, .. } = &mut attachment.output;
+        match map {
             EventMap::RingBuf(event_map) => {
                 // The registration lives for the event map's lifetime. Keep its
                 // readiness set when a bounded batch stops before the ring is
@@ -1292,7 +1261,7 @@ impl GhostScopeLoader {
                         break;
                     };
                     records_read += 1;
-                    match self.parser.process_segment(&item, trace_context) {
+                    match parser.process_segment(&item, trace_context) {
                         Ok(Some(parsed_event)) => events.push(parsed_event),
                         Ok(None) => {}
                         Err(e) => {
@@ -1325,8 +1294,6 @@ impl GhostScopeLoader {
                 next_cpu,
                 ..
             } => {
-                let parser = &mut self.parser;
-
                 loop {
                     // Drain any buffers that already report data without waiting.
                     let mut made_progress = drain_readable_perf_cpu_buffers(
@@ -1394,7 +1361,11 @@ impl GhostScopeLoader {
     }
 
     pub fn read_event_loss_stats(&self) -> Result<Option<EventLossStats>> {
-        let Some(counters) = &self.event_loss_counters else {
+        let Some(counters) = self
+            .attachment
+            .as_ref()
+            .and_then(|a| a.output.loss_counters.as_ref())
+        else {
             return Ok(None);
         };
 

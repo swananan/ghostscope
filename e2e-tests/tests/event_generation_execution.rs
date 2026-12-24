@@ -106,6 +106,8 @@ async fn run_backend(
     let function_name = config.function_name.as_deref().unwrap_or("hot_bt_probe");
 
     let mut loader = GhostScopeLoader::new(&config.ebpf_bytecode)?;
+    anyhow::ensure!(!loader.is_uprobe_attached());
+    anyhow::ensure!(loader.reattach_uprobe().is_err());
     loader.set_perf_page_count(64);
     loader.set_trace_context(config.trace_context.clone());
     loader.attach_uprobe_with_program_name(
@@ -117,6 +119,9 @@ async fn run_backend(
     )?;
 
     let test_result = async {
+        anyhow::ensure!(loader.is_uprobe_attached());
+        anyhow::ensure!(loader.attach_uprobe(binary_path_str, function_name, Some(offset), None).is_err());
+        anyhow::ensure!(loader.is_uprobe_attached());
         // CFI-style barrier: update generation while the probe remains attached.
         // Records already waiting in the kernel must keep generation zero.
         tokio::time::sleep(BACKLOG_FILL_TIME).await;
@@ -131,6 +136,8 @@ async fn run_backend(
         // Disable-style barrier: prove a substantial backlog exists, then
         // detach, advance, reattach, and read the remaining old records.
         tokio::time::sleep(BACKLOG_FILL_TIME).await;
+        loader.detach_uprobe()?;
+        anyhow::ensure!(!loader.is_uprobe_attached());
         loader.detach_uprobe()?;
         let proof_batch = read_events(&mut loader).await?;
         anyhow::ensure!(
@@ -148,6 +155,7 @@ async fn run_backend(
 
         loader.set_event_generation(2)?;
         loader.reattach_uprobe()?;
+        anyhow::ensure!(loader.is_uprobe_attached());
         let (stale, current) = observe_generation_transition(&mut loader, 2).await?;
         anyhow::ensure!(
             stale > 0 && current > 0,

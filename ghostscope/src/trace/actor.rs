@@ -56,10 +56,7 @@ enum TraceCommand {
 
 enum CommandOutcome {
     Continue,
-    Delete {
-        response: oneshot::Sender<Result<()>>,
-        result: Result<()>,
-    },
+    Delete(oneshot::Sender<Result<()>>),
 }
 
 #[derive(Clone, Debug)]
@@ -167,10 +164,10 @@ pub(super) fn spawn_trace_actor(
         loop {
             if !is_enabled {
                 let Some(command) = command_receiver.recv().await else {
-                    destroy_loader(&mut loader, config.trace_id);
+                    destroy_loader(loader, config.trace_id);
                     break;
                 };
-                if let CommandOutcome::Delete { response, result } = handle_command(
+                if let CommandOutcome::Delete(response) = handle_command(
                     command,
                     &mut loader,
                     &config,
@@ -181,8 +178,7 @@ pub(super) fn spawn_trace_actor(
                     // Drop the complete loader before acknowledging deletion.
                     // EventMap drops its readiness registrations before their
                     // borrowed fds, then Ebpf drops the remaining program/map fds.
-                    drop(loader);
-                    let _ = response.send(result);
+                    let _ = response.send(loader.destroy().map_err(Into::into));
                     break;
                 }
                 continue;
@@ -196,10 +192,10 @@ pub(super) fn spawn_trace_actor(
 
                 command = command_receiver.recv() => {
                     let Some(command) = command else {
-                        destroy_loader(&mut loader, config.trace_id);
+                        destroy_loader(loader, config.trace_id);
                         break;
                     };
-                    if let CommandOutcome::Delete { response, result } = handle_command(
+                    if let CommandOutcome::Delete(response) = handle_command(
                         command,
                         &mut loader,
                         &config,
@@ -207,8 +203,7 @@ pub(super) fn spawn_trace_actor(
                         delivery_dropped,
                         &mut event_generation,
                     ) {
-                        drop(loader);
-                        let _ = response.send(result);
+                        let _ = response.send(loader.destroy().map_err(Into::into));
                         break;
                     }
                 }
@@ -227,7 +222,7 @@ pub(super) fn spawn_trace_actor(
                                     delivery_dropped = delivery_dropped.saturating_add(event_count);
                                 }
                                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                                    destroy_loader(&mut loader, config.trace_id);
+                                    destroy_loader(loader, config.trace_id);
                                     break;
                                 }
                             }
@@ -245,7 +240,7 @@ pub(super) fn spawn_trace_actor(
                                 trace_id: config.trace_id,
                                 error,
                             });
-                            destroy_loader(&mut loader, config.trace_id);
+                            destroy_loader(loader, config.trace_id);
                             break;
                         }
                     }
@@ -314,12 +309,7 @@ fn handle_command(
             let _ = response.send(result);
             CommandOutcome::Continue
         }
-        TraceCommand::Delete(response) => {
-            // destroy() explicitly clears EventMap. The caller then drops the
-            // rest of the loader before acknowledging the command.
-            let result = loader.destroy().map_err(Into::into);
-            CommandOutcome::Delete { response, result }
-        }
+        TraceCommand::Delete(response) => CommandOutcome::Delete(response),
     }
 }
 
@@ -384,7 +374,7 @@ fn disable_loader(
     Ok(())
 }
 
-fn destroy_loader(loader: &mut GhostScopeLoader, trace_id: u32) {
+fn destroy_loader(loader: GhostScopeLoader, trace_id: u32) {
     if let Err(err) = loader.destroy() {
         warn!(trace_id, "Failed to destroy trace loader: {err}");
     }
