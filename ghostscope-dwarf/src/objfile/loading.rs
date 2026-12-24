@@ -26,7 +26,7 @@ use std::{
 enum InitialIndexSelection {
     FullScan { rejection: Option<String> },
     DebugNames(Option<CuNameIndex>),
-    GdbIndex,
+    GdbIndex(GdbIndex),
     GnuPubNames(CuNameIndex),
 }
 
@@ -40,14 +40,14 @@ fn append_index_rejection(current: Option<String>, next: String) -> Option<Strin
 fn select_fallback_index(
     parser: &DwarfParser<'_>,
     module_path: &str,
-    has_gdb_index: bool,
+    gdb_index: Option<GdbIndex>,
     mapped_file: &Arc<MappedFile>,
     mut rejection: Option<String>,
 ) -> Result<(DebugParseResult, InitialIndexSelection)> {
-    if has_gdb_index {
+    if let Some(index) = gdb_index {
         return Ok((
             parser.initialize_lazy_debug_info(),
-            InitialIndexSelection::GdbIndex,
+            InitialIndexSelection::GdbIndex(index),
         ));
     }
 
@@ -282,15 +282,12 @@ impl LoadedObjfile {
                 cache.load(&binary, &debug, supplementary.as_deref())
             })
             .await
+            .map_err(|error| format!("Cache loading task failed: {error}"))
+            .and_then(|result| result.map_err(|error| format!("{error:#}")))
             {
-                Ok(Ok(Some(prepared))) => (Some(prepared), AnalysisCacheStatus::Hit),
-                Ok(Ok(None)) => (None, AnalysisCacheStatus::Miss),
-                result => {
-                    let reason = match result {
-                        Ok(Err(error)) => format!("{error:#}"),
-                        Err(error) => format!("Cache loading task failed: {error}"),
-                        _ => unreachable!(),
-                    };
+                Ok(Some(prepared)) => (Some(prepared), AnalysisCacheStatus::Hit),
+                Ok(None) => (None, AnalysisCacheStatus::Miss),
+                Err(reason) => {
                     tracing::warn!(
                         "Ignoring unusable DWARF analysis cache for {}: {}",
                         module_path,
@@ -347,7 +344,6 @@ impl LoadedObjfile {
                     (None, Some(error.to_string()))
                 }
             };
-            let has_gdb_index = gdb_index.is_some();
             let initial_rejection =
                 gdb_index_rejection.map(|reason| format!(".gdb_index could not be used: {reason}"));
 
@@ -372,36 +368,30 @@ impl LoadedObjfile {
                         },
                         || {
                             let parser = crate::parser::DwarfParser::new(&dwarf);
-                            match parser.parse_debug_names(&module_path) {
+                            let rejection = match parser.parse_debug_names(&module_path) {
                                 Ok(Some((index, cu_names))) => {
-                                    Ok((index, InitialIndexSelection::DebugNames(cu_names)))
-                                },
-                                Ok(None) => select_fallback_index(
-                                    &parser,
-                                    &module_path,
-                                    has_gdb_index,
-                                    &mapped_file_for_index,
-                                    initial_rejection,
-                                ),
+                                    return Ok((index, InitialIndexSelection::DebugNames(cu_names)));
+                                }
+                                Ok(None) => initial_rejection,
                                 Err(error) => {
                                     tracing::warn!(
                                         "Ignoring unusable .debug_names for {}: {}",
                                         module_path,
                                         error
                                     );
-                                    let rejection = append_index_rejection(
+                                    append_index_rejection(
                                         initial_rejection,
                                         format!(".debug_names could not be used: {error}"),
-                                    );
-                                    select_fallback_index(
-                                        &parser,
-                                        &module_path,
-                                        has_gdb_index,
-                                        &mapped_file_for_index,
-                                        rejection,
-                                        )
+                                    )
                                 }
-                            }
+                            };
+                            select_fallback_index(
+                                &parser,
+                                &module_path,
+                                gdb_index,
+                                &mapped_file_for_index,
+                                rejection,
+                            )
                         },
                     );
                     match (line_res, info_res) {
@@ -433,8 +423,7 @@ impl LoadedObjfile {
                 InitialIndexSelection::DebugNames(cu_names) => {
                     (None, cu_names, DwarfIndexStatus::DebugNames)
                 }
-                InitialIndexSelection::GdbIndex => {
-                    let index = gdb_index.expect("selected GDB index must be loaded");
+                InitialIndexSelection::GdbIndex(index) => {
                     let status = DwarfIndexStatus::GdbIndex {
                         version: index.version(),
                     };
