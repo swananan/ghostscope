@@ -493,7 +493,7 @@ impl<'a> AstCompiler<'a> {
 
                 if file_off.is_none() {
                     return Err(CompileError::Other(format!(
-                        "Address 0x{addr:x} is not within a loadable segment of '{module_path}' (cannot compute file offset)"
+                        "Address 0x{addr:x} is outside the file-backed bytes of loadable segments of '{module_path}' (cannot compute file offset)"
                     )));
                 }
 
@@ -548,7 +548,7 @@ impl<'a> AstCompiler<'a> {
 
                 if file_off.is_none() {
                     return Err(CompileError::Other(format!(
-                        "Address 0x{address:x} is not within a loadable segment of '{module_path}' (cannot compute file offset)"
+                        "Address 0x{address:x} is outside the file-backed bytes of loadable segments of '{module_path}' (cannot compute file offset)"
                     )));
                 }
 

@@ -169,6 +169,14 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         })
         .transpose()?;
 
+    let symbols = bundle
+        .modules
+        .iter_mut()
+        .map(|module| (module.cookie, std::mem::take(&mut module.display_ranges)))
+        .collect();
+    let script = std::mem::take(&mut bundle.script);
+    let compilation = bundle.into_compilation(&paths, &files, args.pid)?;
+
     crate::util::ensure_privileges();
     let caps = if user.ebpf_config.sleepable_uprobe {
         KernelCapabilities::detect_for_startup_with_sleepable_uprobe(
@@ -195,12 +203,13 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     // No load_binary* call: the process manager only reads ELF mappings/offsets.
     let additional_paths: Vec<PathBuf> = paths[1..].iter().map(PathBuf::from).collect();
     let mut session = GhostSession::new_with_config_and_modules(&config, &additional_paths);
-    session.prepared_backtrace_symbols = bundle
-        .modules
-        .iter_mut()
-        .map(|module| (module.cookie, std::mem::take(&mut module.display_ranges)))
-        .collect();
-    if session.is_target_mode() && bundle.probes.iter().any(|probe| probe.backtrace.is_some()) {
+    session.prepared_backtrace_symbols = symbols;
+    if session.is_target_mode()
+        && compilation
+            .uprobe_configs
+            .iter()
+            .any(|probe| probe.uses_backtrace)
+    {
         // Seed both eBPF ranges and renderer snapshots before any probe can
         // fire, even when sysmon is disabled. Include processes that map only
         // an additional prepared module, without loading their DWARF.
@@ -222,8 +231,6 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     let mut options = config.get_compile_options(false, false, false, Some(target.clone()));
     options.runtime_pid_binding = true;
     options.input_pid = None;
-    let script = bundle.script.clone();
-    let compilation = bundle.into_compilation(&paths, args.pid);
     crate::script::report_value_diagnostics(&compilation);
     // Attach through the retained descriptor, so a pathname replacement cannot
     // substitute another inode after the fingerprint/mapping checks.

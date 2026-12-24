@@ -386,7 +386,7 @@ impl<'a> UProbeAttachLocation<'a> {
     ) -> std::result::Result<UProbeLinkId, ProgramError> {
         let scope = uprobe_scope(pid)?;
         match self {
-            Self::AbsoluteOffset(offset) => program.attach([offset.0], target, scope),
+            Self::AbsoluteOffset(offset) => program.attach([offset.get()], target, scope),
             Self::Function(fn_name) => program.attach([fn_name], target, scope),
         }
     }

@@ -12,7 +12,6 @@ use crate::{
     parser::{CompilationUnit, DetailedParser, DwarfParser},
 };
 use ghostscope_process::module_probe::FileOffset;
-use object::{Object, ObjectSegment};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
@@ -579,29 +578,7 @@ impl LoadedObjfile {
     }
 
     pub(crate) fn vaddr_to_file_offset(&self, vaddr: u64) -> Option<FileOffset> {
-        if self._binary_mapped_file.data.is_empty() {
-            return None;
-        }
-        let data: &[u8] = &self._binary_mapped_file.data;
-        let obj = match object::File::parse(data) {
-            Ok(f) => f,
-            Err(_) => return None,
-        };
-
-        for seg in obj.segments() {
-            let svaddr = seg.address();
-            let ssize = seg.size();
-            if ssize == 0 {
-                continue;
-            }
-            if vaddr >= svaddr && vaddr < svaddr + ssize {
-                let (file_off, _file_sz) = seg.file_range();
-                let delta = vaddr - svaddr;
-                return Some(FileOffset(file_off.saturating_add(delta)));
-            }
-        }
-
-        None
+        FileOffset::from_vaddr(&self._binary_mapped_file.data[..], vaddr)
     }
 }
 

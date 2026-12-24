@@ -171,7 +171,7 @@ impl Bundle {
                     uprobe_offset: config
                         .uprobe_offset
                         .context("probe has no attachment offset")?
-                        .0,
+                        .get(),
                     ebpf_bytecode: config.ebpf_bytecode,
                     ebpf_function_name: config.ebpf_function_name,
                     assigned_trace_id: config.assigned_trace_id,
@@ -421,11 +421,29 @@ impl Bundle {
             .collect()
     }
 
-    pub fn into_compilation(self, paths: &[String], pid: Option<u32>) -> CompilationResult {
+    pub fn into_compilation(
+        self,
+        paths: &[String],
+        files: &[File],
+        pid: Option<u32>,
+    ) -> Result<CompilationResult> {
         let configs: Vec<_> = self
             .probes
             .into_iter()
             .map(|probe| {
+                let file = files
+                    .get(probe.module)
+                    .context("missing probe module file")?;
+                let path = paths
+                    .get(probe.module)
+                    .context("missing probe module path")?;
+                let offset = FileOffset::from_file(file, probe.function_address)
+                    .context("probe address has no file-backed byte")?;
+                ensure!(
+                    offset.get() == probe.uprobe_offset,
+                    "bundle probe offset mismatch for PC {:#x}",
+                    probe.function_address
+                );
                 let uses_backtrace = probe.backtrace.is_some();
                 let mut rows = Vec::new();
                 let mut ranges = Vec::new();
@@ -450,12 +468,12 @@ impl Bundle {
                         }
                     });
                 }
-                UProbeConfig {
+                Ok(UProbeConfig {
                     trace_pattern: TracePattern::Address(probe.function_address),
-                    binary_path: paths[probe.module].clone(),
+                    binary_path: path.clone(),
                     function_name: probe.function_name,
                     function_address: probe.function_address,
-                    uprobe_offset: Some(FileOffset(probe.uprobe_offset)),
+                    uprobe_offset: Some(offset),
                     target_pid: pid,
                     ebpf_bytecode: probe.ebpf_bytecode,
                     ebpf_function_name: probe.ebpf_function_name,
@@ -466,10 +484,10 @@ impl Bundle {
                     backtrace_tail_call_program: tail_call_program,
                     uses_backtrace,
                     resolved_address_index: probe.resolved_address_index,
-                }
+                })
             })
-            .collect();
-        CompilationResult {
+            .collect::<Result<_>>()?;
+        Ok(CompilationResult {
             trace_count: configs.len(),
             target_info: paths.join(", "),
             failed_targets: Vec::new(),
@@ -479,7 +497,7 @@ impl Bundle {
                 .max()
                 .unwrap_or(0),
             uprobe_configs: configs,
-        }
+        })
     }
 }
 
@@ -540,6 +558,12 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let replacement = directory.path().join("replacement.so");
         std::fs::write(&replacement, b"test")?;
+        use std::os::unix::fs::FileExt;
+        let file = File::open(std::env::current_exe()?)?;
+        let mut entry = [0; 8];
+        file.read_exact_at(&mut entry, 24)?; // ELF64 e_entry
+        let pc = u64::from_le_bytes(entry);
+        let offset = FileOffset::from_file(&file, pc).context("test executable entry point")?;
         let mut bundle = Bundle {
             format_version: FORMAT_VERSION,
             ghostscope_version: env!("CARGO_PKG_VERSION").into(),
@@ -562,8 +586,8 @@ mod tests {
                 .map(|index| Probe {
                     module: index,
                     function_name: None,
-                    function_address: 0x401234,
-                    uprobe_offset: 0x1234,
+                    function_address: pc,
+                    uprobe_offset: offset.get(),
                     ebpf_bytecode: b"\x7fELF".to_vec(),
                     ebpf_function_name: "probe".into(),
                     assigned_trace_id: index as u32,
@@ -614,13 +638,13 @@ mod tests {
             .to_string()
             .contains("module index"));
         bundle.probes[1].module = 1;
-        let result =
-            bundle.into_compilation(&["/new/main".into(), "/new/library".into()], Some(123));
-        assert_eq!(result.uprobe_configs[0].function_address, 0x401234);
-        assert_eq!(
-            result.uprobe_configs[0].uprobe_offset,
-            Some(FileOffset(0x1234))
-        );
+        let result = bundle.into_compilation(
+            &["/new/main".into(), "/new/library".into()],
+            &[file.try_clone()?, file],
+            Some(123),
+        )?;
+        assert_eq!(result.uprobe_configs[0].function_address, pc);
+        assert_eq!(result.uprobe_configs[0].uprobe_offset, Some(offset));
         assert_eq!(result.uprobe_configs[0].binary_path, "/new/main");
         assert_eq!(result.uprobe_configs[1].binary_path, "/new/library");
         assert!(result

@@ -1583,6 +1583,11 @@ fn test_prepared_bundle_rejects_mismatch_and_overwrite() -> Result<()> {
 
     let target = ChildGuard(Command::new(&fixture.binary).arg("42").spawn()?);
     for (field, value, expected) in [
+        (
+            "/probes/0/uprobe_offset",
+            serde_json::json!(u64::MAX),
+            "probe offset mismatch",
+        ),
         ("/format_version", serde_json::json!(999), "format version"),
         ("/format_version", serde_json::json!(1), "format version"),
         (
