@@ -5,12 +5,8 @@ fn pid_alias_runtime_pid(
     session: &GhostSession,
     compile_options: &ghostscope_compiler::CompileOptions,
 ) -> Option<u32> {
-    let resolved_target_ns = session
-        .pid_views()
-        .and_then(|pid_views| Some((pid_views.pid_ns_dev()?, pid_views.pid_ns_inode()?)));
-    let proc_offsets_ns = compile_options
-        .proc_offsets_pid_ns
-        .and_then(|pid_ns| pid_ns.helper_dev_inode());
+    let resolved_target_ns = session.pid_views().and_then(|views| views.helper_pid_ns());
+    let proc_offsets_ns = compile_options.proc_offsets_pid_ns;
 
     // When proc offsets are configured against the resolved target namespace, the
     // eBPF-side runtime key is the namespace-local TGID rather than the host-visible

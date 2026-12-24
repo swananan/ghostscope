@@ -49,13 +49,12 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         } else {
             self.compile_options.special_pid_ns
         };
-        Ok(namespace
-            .and_then(|ns| ns.helper_dev_inode())
-            .map(|(dev, ino)| {
-                (
-                    self.context.i64_type().const_int(dev, false),
-                    self.context.i64_type().const_int(ino, false),
-                )
-            }))
+        Ok(namespace.map(|ns| {
+            let (dev, ino) = ns.dev_inode();
+            (
+                self.context.i64_type().const_int(dev, false),
+                self.context.i64_type().const_int(ino, false),
+            )
+        }))
     }
 }

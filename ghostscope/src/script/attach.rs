@@ -157,11 +157,11 @@ pub(super) async fn create_and_attach_loader(
         };
         ghostscope_loader::RuntimePidBinding {
             special_namespace: special_namespace
-                .and_then(|ns| ns.helper_dev_inode())
+                .map(|ns| ns.dev_inode())
                 .unwrap_or_default(),
             offsets_namespace: compile_options
                 .proc_offsets_pid_ns
-                .and_then(|ns| ns.helper_dev_inode())
+                .map(|ns| ns.dev_inode())
                 .unwrap_or_default(),
         }
     });

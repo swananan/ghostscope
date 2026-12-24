@@ -72,7 +72,7 @@ int main(void) {
     let parent = target.id();
     let mut config = SysmonConfig::new();
     config.target_module = Some(binary);
-    config.event_pid_ns = read_pid_ns_id(std::process::id());
+    config.event_pid_ns = read_pid_ns_id(std::process::id()).and_then(|ns| ns.for_helper());
     config.event_mask = SysmonEventMask {
         exec: false,
         fork: true,

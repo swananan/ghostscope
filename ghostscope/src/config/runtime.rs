@@ -3,8 +3,8 @@ use std::ops::Deref;
 use anyhow::Result;
 use ghostscope_loader::KernelCapabilities;
 use ghostscope_process::{
-    ensure_supported_pid_executable, resolve_pid_session, PidFilterSpec, PidNamespaceId, PidViews,
-    ResolvePidSessionError, ResolvedPidSession, RuntimeEnvironmentInfo,
+    ensure_supported_pid_executable, resolve_pid_session, HelperPidNamespace, PidFilterSpec,
+    PidViews, ResolvePidSessionError, ResolvedPidSession, RuntimeEnvironmentInfo,
 };
 use tracing::{info, warn};
 
@@ -17,8 +17,8 @@ pub struct RuntimeContext {
     pub pid_views: Option<PidViews>,
     pub runtime_env: RuntimeEnvironmentInfo,
     pub pid_filter_spec: Option<PidFilterSpec>,
-    pub special_pid_ns: Option<PidNamespaceId>,
-    pub proc_offsets_pid_ns: Option<PidNamespaceId>,
+    pub special_pid_ns: Option<HelperPidNamespace>,
+    pub proc_offsets_pid_ns: Option<HelperPidNamespace>,
 }
 
 impl RuntimeContext {
@@ -72,9 +72,7 @@ impl RuntimeContext {
 
             match self.pid_filter_spec {
                 Some(PidFilterSpec::NamespaceTgid { filter_pid, pid_ns }) => {
-                    let (pid_ns_dev, pid_ns_inode) = pid_ns
-                        .helper_dev_inode()
-                        .expect("helper PID namespace id must include device id");
+                    let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
                     info!(
                         "PID filter strategy selected: ns-helper (filter_pid={} ns_dev={} ns_inode={})",
                         filter_pid, pid_ns_dev, pid_ns_inode
@@ -103,9 +101,7 @@ impl RuntimeContext {
             }
 
             if let Some(pid_ns) = self.special_pid_ns {
-                let (pid_ns_dev, pid_ns_inode) = pid_ns
-                    .helper_dev_inode()
-                    .expect("helper PID namespace id must include device id");
+                let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
                 info!(
                     "Special var PID namespace configured from target mapping: ns_dev={} ns_inode={}",
                     pid_ns_dev, pid_ns_inode
@@ -113,9 +109,7 @@ impl RuntimeContext {
             }
 
             if let Some(pid_ns) = self.proc_offsets_pid_ns {
-                let (pid_ns_dev, pid_ns_inode) = pid_ns
-                    .helper_dev_inode()
-                    .expect("helper PID namespace id must include device id");
+                let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
                 info!(
                     "proc_module_offsets PID namespace configured from target mapping: ns_dev={} ns_inode={}",
                     pid_ns_dev, pid_ns_inode
@@ -130,9 +124,7 @@ impl RuntimeContext {
         {
             let self_pid = std::process::id();
             if let Some(pid_ns) = self.special_pid_ns {
-                let (pid_ns_dev, pid_ns_inode) = pid_ns
-                    .helper_dev_inode()
-                    .expect("helper PID namespace id must include device id");
+                let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
                 info!(
                     "Special var PID namespace configured from self PID {}: ns_dev={} ns_inode={}",
                     self_pid, pid_ns_dev, pid_ns_inode
@@ -145,9 +137,7 @@ impl RuntimeContext {
             }
 
             if let Some(pid_ns) = self.proc_offsets_pid_ns {
-                let (pid_ns_dev, pid_ns_inode) = pid_ns
-                    .helper_dev_inode()
-                    .expect("helper PID namespace id must include device id");
+                let (pid_ns_dev, pid_ns_inode) = pid_ns.dev_inode();
                 info!(
                     "proc_module_offsets PID namespace configured from self PID {}: ns_dev={} ns_inode={}",
                     self_pid, pid_ns_dev, pid_ns_inode
@@ -336,7 +326,7 @@ fn map_pid_session_error(err: ResolvePidSessionError) -> anyhow::Error {
         ResolvePidSessionError::FailFast(ghostscope_process::PidModeFailFast { proc_pid }) => {
             anyhow::anyhow!(
                 "PID filtering with -p is not reliable in this container environment. \
-                 Kernel helper bpf_get_ns_current_pid_tgid is unavailable and NSpid does not expose \
+                 Cannot use bpf_get_ns_current_pid_tgid for this target and NSpid does not expose \
                  an explicit host PID mapping for -p {proc_pid}.\n\
                  Please use target mode (-t <binary_path>) instead of -p in this environment."
             )

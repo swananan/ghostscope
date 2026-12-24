@@ -35,8 +35,24 @@ pub struct PidNamespaceId {
 }
 
 impl PidNamespaceId {
-    pub fn helper_dev_inode(self) -> Option<(u64, u64)> {
-        self.dev.map(|dev| (dev, self.inode))
+    pub fn for_helper(self) -> Option<HelperPidNamespace> {
+        Some(HelperPidNamespace {
+            dev: self.dev?,
+            inode: self.inode,
+        })
+    }
+}
+
+/// A namespace with both identifiers required by bpf_get_ns_current_pid_tgid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HelperPidNamespace {
+    pub dev: u64,
+    pub inode: u64,
+}
+
+impl HelperPidNamespace {
+    pub fn dev_inode(self) -> (u64, u64) {
+        (self.dev, self.inode)
     }
 }
 
@@ -62,6 +78,10 @@ pub struct PidViews {
 }
 
 impl PidViews {
+    pub fn helper_pid_ns(&self) -> Option<HelperPidNamespace> {
+        self.pid_ns.and_then(PidNamespaceId::for_helper)
+    }
+
     pub fn compact_display(&self) -> String {
         let container = self
             .container_pid

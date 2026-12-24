@@ -18,4 +18,4 @@ pub use resolve::{
 };
 pub use runtime_env::{detect_runtime_environment, RuntimeEnvironment, RuntimeEnvironmentInfo};
 pub use session::{resolve_pid_session, ResolvePidSessionError, ResolvedPidSession};
-pub use types::{PidAttachRequest, PidNamespaceId, PidResolveSource, PidViews};
+pub use types::{HelperPidNamespace, PidAttachRequest, PidNamespaceId, PidResolveSource, PidViews};
