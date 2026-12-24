@@ -25,15 +25,41 @@ impl Default for ValueReadPlanOptions {
     }
 }
 
-/// Operational adapter selection with diagnostics independent of capture.
-/// A missing plan keeps the ordinary DWARF read path, even when notes exist.
-#[derive(Debug, Clone, Default)]
-pub struct ValueReadPlanResolution {
-    pub plan: Option<ValueReadPlan>,
-    /// Root-relative static notes, including notes from an applied plan.
-    pub diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
-    /// Rejected root adapter metadata for reporting a failed DWARF fallback.
-    pub rejection: Option<ValueAdapterReport>,
+/// Adapter selection for code generation. A fallback can carry static notes
+/// without replacing the ordinary DWARF capture.
+#[derive(Debug, Clone)]
+pub enum ValueReadPlanResolution {
+    Applied(Box<ValueReadPlan>),
+    Fallback(Vec<ghostscope_protocol::ValueDiagnostic>),
+    Rejected(Box<ValueAdapterRejection>),
+}
+
+impl Default for ValueReadPlanResolution {
+    fn default() -> Self {
+        Self::Fallback(Vec::new())
+    }
+}
+
+impl ValueReadPlanResolution {
+    pub fn into_plan(self) -> Option<ValueReadPlan> {
+        match self {
+            Self::Applied(plan) => Some(*plan),
+            Self::Fallback(_) | Self::Rejected(_) => None,
+        }
+    }
+}
+
+/// Metadata needed when a rejected adapter falls back to a DWARF read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueAdapterRejection {
+    pub source_language: SourceLanguage,
+    pub type_name: String,
+    pub adapter: Option<String>,
+    pub producer: Option<ProducerInfo>,
+    pub rustc_version: Option<RustcVersion>,
+    pub dwarf_version: Option<u16>,
+    pub stage: ValueAdapterStage,
+    pub reason: String,
 }
 
 /// A language-selected presentation and the physical reads needed to produce

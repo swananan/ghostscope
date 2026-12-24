@@ -564,12 +564,10 @@ async fn test_value_diagnostics_notes_preserve_ordinary_reads() -> anyhow::Resul
     };
     let resolution =
         analyzer.resolve_value_read_plan_with_options(&resolved, Some(&binary), options)?;
-    assert!(
-        resolution.plan.is_none(),
-        "notes must not select a semantic capture: {resolution:?}"
-    );
-    assert!(resolution
-        .diagnostics
+    let ghostscope_dwarf::ValueReadPlanResolution::Fallback(diagnostics) = resolution else {
+        panic!("notes must preserve DWARF fallback: {resolution:?}");
+    };
+    assert!(diagnostics
         .iter()
         .any(|note| note.reason == ghostscope_protocol::ValueDiagnosticReason::DepthLimit));
     assert!(analyzer
