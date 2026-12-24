@@ -84,7 +84,7 @@ fn computed_int_store_i64_compiles() {
     let stmt =
         crate::script::Statement::Print(crate::script::PrintStatement::ComplexVariable(expr));
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "test_func", &[stmt], None, None, None);
+    let res = ctx.compile_program(&program, "test_func", &[stmt], None, None);
     assert!(res.is_ok(), "Compilation failed: {:?}", res.err());
 }
 
@@ -105,7 +105,7 @@ fn computed_int_in_format_compiles() {
         args: vec![expr],
     });
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "test_fmt", &[stmt], None, None, None);
+    let res = ctx.compile_program(&program, "test_fmt", &[stmt], None, None);
     assert!(res.is_ok(), "Compilation failed: {:?}", res.err());
 }
 
@@ -124,14 +124,7 @@ fn event_accumulation_buffer_is_looked_up_once_per_program() {
     let program = crate::script::Program::new();
 
     let (function, _) = ctx
-        .compile_program(
-            &program,
-            "single_accum_lookup",
-            &statements,
-            None,
-            None,
-            None,
-        )
+        .compile_program(&program, "single_accum_lookup", &statements, None, None)
         .expect("compile program");
     let ir = function.print_to_string().to_string();
 
@@ -151,7 +144,7 @@ fn event_generation_is_snapshotted_into_each_event_header() {
     let program = crate::script::Program::new();
 
     let (function, _) = ctx
-        .compile_program(&program, "generation_header", &[], None, None, None)
+        .compile_program(&program, "generation_header", &[], None, None)
         .expect("compile program");
     ctx.module.verify().expect("verify generated LLVM IR");
     let ir = function.print_to_string().to_string();
@@ -185,7 +178,7 @@ fn namespace_pid_filter_reuses_entry_stack_before_accumulation_buffer_lookup() {
     let program = crate::script::Program::new();
 
     let (function, _) = ctx
-        .compile_program(&program, "namespace_pid_filter", &[], None, None, None)
+        .compile_program(&program, "namespace_pid_filter", &[], None, None)
         .expect("compile namespace-filtered program");
     ctx.module.verify().expect("verify generated LLVM IR");
 
@@ -220,7 +213,7 @@ fn event_accumulation_buffer_lookup_is_not_shared_across_programs() {
         EbpfContext::new(&context, "test_mod", Some(0), &opts).expect("create EbpfContext");
     let program = crate::script::Program::new();
     let (main_function, _) = ctx
-        .compile_program(&program, "main_program", &[], None, None, None)
+        .compile_program(&program, "main_program", &[], None, None)
         .expect("compile main program");
 
     let step_function = ctx
@@ -276,14 +269,7 @@ fn memcmp_rejects_script_pointer_variable_now() {
     };
 
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(
-        &program,
-        "test_memcmp_ptr",
-        &[decl, if_stmt],
-        None,
-        None,
-        None,
-    );
+    let res = ctx.compile_program(&program, "test_memcmp_ptr", &[decl, if_stmt], None, None);
     assert!(
         res.is_err(),
         "Expected type error for script pointer variable in memcmp"
@@ -312,7 +298,7 @@ fn strncmp_requires_string_on_one_side_error_message() {
         else_body: None,
     };
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "test_strncmp_err", &[stmt], None, None, None);
+    let res = ctx.compile_program(&program, "test_strncmp_err", &[stmt], None, None);
     assert!(
         res.is_err(),
         "expected error when neither side is string (got {res:?})",
@@ -340,7 +326,7 @@ fn immutable_variable_redeclaration_rejected() {
         value: crate::script::Expr::Int(2),
     };
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "immut", &[d1, d2], None, None, None);
+    let res = ctx.compile_program(&program, "immut", &[d1, d2], None, None);
     assert!(res.is_err(), "expected immutability error, got {res:?}");
     let msg = format!("{:?}", res.err());
     assert!(
@@ -369,7 +355,7 @@ fn immutable_alias_rebinding_rejected() {
         ))),
     };
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "immut_alias", &[a1, a2], None, None, None);
+    let res = ctx.compile_program(&program, "immut_alias", &[a1, a2], None, None);
     assert!(
         res.is_err(),
         "expected immutability error for alias, got {res:?}"
@@ -399,7 +385,7 @@ fn alias_to_alias_with_const_offset_is_alias_variable() {
     };
     let program = crate::script::Program::new();
     // Should treat tail as alias (not as value), thus compile_program succeeds
-    let res = ctx.compile_program(&program, "alias_stage", &[s1, s2], None, None, None);
+    let res = ctx.compile_program(&program, "alias_stage", &[s1, s2], None, None);
     assert!(res.is_ok(), "expected alias-to-alias staging to compile");
 }
 
@@ -430,7 +416,7 @@ fn alias_to_alias_with_negative_const_offset_is_alias_variable() {
         },
     };
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "alias_neg_stage", &[base, head], None, None, None);
+    let res = ctx.compile_program(&program, "alias_neg_stage", &[base, head], None, None);
     assert!(
         res.is_ok(),
         "expected alias plus negative literal staging to compile"
@@ -477,7 +463,7 @@ fn alias_to_alias_copy_is_alias_variable() {
         value: crate::script::Expr::Variable("a".to_string()),
     };
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "alias_copy", &[a, b], None, None, None);
+    let res = ctx.compile_program(&program, "alias_copy", &[a, b], None, None);
     assert!(res.is_ok(), "expected alias-to-alias copy to compile");
 }
 
@@ -498,7 +484,7 @@ fn alias_self_reference_is_rejected_with_cycle_error() {
         crate::script::Expr::Variable("a".to_string()),
     ));
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "alias_self", &[a, p], None, None, None);
+    let res = ctx.compile_program(&program, "alias_self", &[a, p], None, None);
     assert!(res.is_err(), "expected cycle error, got {res:?}");
     let msg = format!("{:?}", res.err());
     assert!(
@@ -530,7 +516,7 @@ fn alias_mutual_cycle_is_rejected_with_cycle_error() {
         crate::script::Expr::Variable("a".to_string()),
     ));
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "alias_cycle", &[a, b, p], None, None, None);
+    let res = ctx.compile_program(&program, "alias_cycle", &[a, b, p], None, None);
     assert!(res.is_err(), "expected cycle error, got {res:?}");
     let msg = format!("{:?}", res.err());
     assert!(
@@ -551,7 +537,7 @@ fn strncmp_folds_with_script_string_and_literal_true() {
         value: crate::script::Expr::String("ABC".to_string()),
     };
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "decl", &[decl], None, None, None);
+    let res = ctx.compile_program(&program, "decl", &[decl], None, None);
     assert!(res.is_ok());
 
     // Expression: strncmp(s, "ABD", 2) -> true
@@ -633,7 +619,7 @@ fn shadowing_rejected_in_inner_scope() {
         value: crate::script::Expr::Int(2),
     }]);
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(&program, "shadow", &[d1, inner], None, None, None);
+    let res = ctx.compile_program(&program, "shadow", &[d1, inner], None, None);
     assert!(res.is_err(), "expected shadowing error");
     let msg = format!("{:?}", res.err());
     assert!(
@@ -656,14 +642,7 @@ fn out_of_scope_use_is_rejected() {
     let print_y =
         crate::script::Statement::Print(crate::script::PrintStatement::Variable("y".to_string()));
     let program = crate::script::Program::new();
-    let res = ctx.compile_program(
-        &program,
-        "out_of_scope",
-        &[block, print_y],
-        None,
-        None,
-        None,
-    );
+    let res = ctx.compile_program(&program, "out_of_scope", &[block, print_y], None, None);
     assert!(
         res.is_err(),
         "expected out-of-scope or missing analyzer error"
@@ -707,7 +686,6 @@ fn memcmp_rejects_bare_integer_pointer_argument() {
         &program,
         "test_memcmp_int_ptr",
         &[decl, if_stmt],
-        None,
         None,
         None,
     );
@@ -777,7 +755,7 @@ fn format_lengths_reject_strings_addresses_and_pointer_casts() {
             args: vec![Expr::Int(0), length, Expr::String("data".into())],
         });
         let error = ctx
-            .compile_program(&Program::new(), "probe", &[statement], None, None, None)
+            .compile_program(&Program::new(), "probe", &[statement], None, None)
             .unwrap_err()
             .to_string();
         assert!(
@@ -804,7 +782,7 @@ fn format_capture_length_rejects_script_string() {
         }),
     ];
     let error = ctx
-        .compile_program(&Program::new(), "probe", &statements, None, None, None)
+        .compile_program(&Program::new(), "probe", &statements, None, None)
         .unwrap_err()
         .to_string();
     assert!(
@@ -834,7 +812,7 @@ fn format_integer_lengths_and_byte_conversions_compile() {
                 args,
             }),
         ];
-        ctx.compile_program(&Program::new(), "probe", &statements, None, None, None)
+        ctx.compile_program(&Program::new(), "probe", &statements, None, None)
             .expect("integer length and raw byte conversions remain valid");
         ctx.module.verify().expect("valid LLVM IR");
     }

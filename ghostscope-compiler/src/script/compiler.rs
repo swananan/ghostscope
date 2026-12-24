@@ -1,7 +1,9 @@
+use crate::ebpf::context::CompileTimeContext;
 use crate::script::ast::{Program, Statement, TracePattern};
 use crate::CompileError;
 // BinaryAnalyzer is now internal to ghostscope-binary, use DwarfAnalyzer instead
 use ghostscope_dwarf::ModuleDefaultPolicy;
+use ghostscope_process::module_probe::FileOffset;
 use inkwell::context::Context;
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
@@ -13,13 +15,13 @@ use tracing::{debug, error, info, warn};
 #[derive(Debug, Clone)]
 pub struct ResolvedTarget {
     pub function_name: Option<String>,
-    pub function_address: Option<u64>,
+    pub function_address: u64,
     pub binary_path: String,
-    pub uprobe_offset: Option<u64>,
+    pub uprobe_offset: Option<FileOffset>,
     pub pattern: TracePattern,
 }
 
-/// Complete uprobe configuration ready for attachment
+/// Compiled probe. Dry runs can report targets without a resolved file offset.
 #[derive(Debug, Clone)]
 pub struct UProbeConfig {
     /// The trace pattern this uprobe corresponds to
@@ -32,10 +34,10 @@ pub struct UProbeConfig {
     pub function_name: Option<String>,
 
     /// Resolved function address in the binary
-    pub function_address: Option<u64>,
+    pub function_address: u64,
 
     /// Calculated uprobe offset (for aya uprobe attachment)
-    pub uprobe_offset: Option<u64>,
+    pub uprobe_offset: Option<FileOffset>,
 
     /// Process ID to attach to (None means attach to all instances)
     pub target_pid: Option<u32>,
@@ -405,7 +407,7 @@ impl<'a> AstCompiler<'a> {
                     let target_info = ResolvedTarget {
                         function_name: Some(format!("{file_path}:{line_number}")),
                         // Keep function_address as DWARF PC for compile-time DWARF queries
-                        function_address: Some(module_address.address),
+                        function_address: module_address.address,
                         binary_path: ghostscope_process::module_probe::module_path_str(
                             &module_address.module_path,
                         )
@@ -497,7 +499,7 @@ impl<'a> AstCompiler<'a> {
 
                 let target_info = ResolvedTarget {
                     function_name: None,
-                    function_address: Some(*addr),
+                    function_address: *addr,
                     binary_path: module_path,
                     uprobe_offset: file_off,
                     pattern: pattern.clone(),
@@ -552,7 +554,7 @@ impl<'a> AstCompiler<'a> {
 
                 let target_info = ResolvedTarget {
                     function_name: None,
-                    function_address: Some(*address),
+                    function_address: *address,
                     binary_path: module_path,
                     uprobe_offset: file_off,
                     pattern: pattern.clone(),
@@ -679,7 +681,7 @@ impl<'a> AstCompiler<'a> {
 
                     let target_info = ResolvedTarget {
                         function_name: Some(func_name.clone()),
-                        function_address: Some(module_address.address),
+                        function_address: module_address.address,
                         binary_path: ghostscope_process::module_probe::module_path_str(
                             &module_address.module_path,
                         )
@@ -802,11 +804,6 @@ impl<'a> AstCompiler<'a> {
         )
         .map_err(|e| CompileError::LLVM(format!("Failed to create new codegen: {e}")))?;
 
-        // Set compile-time context for DWARF queries
-        if let Some(function_address) = target.function_address {
-            codegen.set_compile_time_context(function_address, target.binary_path.clone());
-        }
-
         info!(
             "Compiling full AST program with {} statements",
             statements.len()
@@ -819,8 +816,10 @@ impl<'a> AstCompiler<'a> {
                 &ebpf_function_name,
                 statements,
                 pid,
-                target.function_address,
-                Some(&target.binary_path),
+                Some(CompileTimeContext {
+                    pc_address: target.function_address,
+                    module_path: target.binary_path.clone(),
+                }),
             )
             .map_err(CompileError::CodeGen)?;
 
@@ -877,7 +876,7 @@ impl<'a> AstCompiler<'a> {
         let first_target = &self.uprobe_configs[0];
         match &first_target.function_name {
             Some(name) => name.clone(),
-            None => format!("addr_0x{:x}", first_target.function_address.unwrap_or(0)),
+            None => format!("addr_0x{:x}", first_target.function_address),
         }
     }
 
@@ -902,11 +901,7 @@ impl<'a> AstCompiler<'a> {
     fn generate_unified_function_name(&self, target: &ResolvedTarget, trace_id: u32) -> String {
         let module_hash = self.calculate_module_hash(&target.binary_path);
         let effective_path = self.effective_binary_path(&target.binary_path);
-        let address_hex = if let Some(addr) = target.function_address {
-            format!("{addr:x}")
-        } else {
-            "unknown".to_string()
-        };
+        let address_hex = format!("{:x}", target.function_address);
 
         let function_name = format!("ghostscope_{module_hash}_{address_hex}_trace{trace_id}");
         info!(
@@ -938,11 +933,7 @@ impl<'a> AstCompiler<'a> {
     /// Generate filename for output files
     fn generate_filename(&self, target: &ResolvedTarget, trace_id: u32, extension: &str) -> String {
         let module_hash = self.calculate_module_hash(&target.binary_path);
-        let address_hex = if let Some(addr) = target.function_address {
-            format!("{addr:x}")
-        } else {
-            "unknown".to_string()
-        };
+        let address_hex = format!("{:x}", target.function_address);
 
         format!("gs_{module_hash}_{address_hex}_trace{trace_id}.{extension}")
     }
@@ -961,11 +952,7 @@ impl<'a> AstCompiler<'a> {
         let mut hasher = DefaultHasher::new();
         effective_path.hash(&mut hasher);
         let module_hash = format!("{:08x}", (hasher.finish() & 0xFFFF_FFFF) as u32);
-        let address_hex = if let Some(addr) = target.function_address {
-            format!("{addr:x}")
-        } else {
-            "unknown".to_string()
-        };
+        let address_hex = format!("{:x}", target.function_address);
 
         format!("gs_{module_hash}_{address_hex}_trace{trace_id}.{extension}")
     }

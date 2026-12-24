@@ -87,7 +87,7 @@ fn print_target(
     runtime_capabilities: &RuntimeCapabilities,
     details: bool,
 ) {
-    let pc = config.function_address.unwrap_or(0);
+    let pc = config.function_address;
     let target = target_label(config);
     let offset = config
         .uprobe_offset
@@ -124,7 +124,7 @@ fn target_label(config: &UProbeConfig) -> String {
     config
         .function_name
         .clone()
-        .unwrap_or_else(|| format!("0x{:x}", config.function_address.unwrap_or(0)))
+        .unwrap_or_else(|| format!("0x{:x}", config.function_address))
 }
 
 fn trace_pattern_label(config: &UProbeConfig) -> String {
@@ -155,18 +155,16 @@ fn attachable_label(config: &UProbeConfig) -> &'static str {
     }
 }
 
-fn module_address(config: &UProbeConfig) -> Option<ModuleAddress> {
-    config.function_address.map(|address| {
-        ModuleAddress::new(
-            std::path::PathBuf::from(config.binary_path.clone()),
-            address,
-        )
-    })
+fn module_address(config: &UProbeConfig) -> ModuleAddress {
+    ModuleAddress::new(
+        std::path::PathBuf::from(&config.binary_path),
+        config.function_address,
+    )
 }
 
 fn source_label(config: &UProbeConfig, analyzer: Option<&DwarfAnalyzer>) -> Option<String> {
     let analyzer = analyzer?;
-    let module_address = module_address(config)?;
+    let module_address = module_address(config);
     let source = analyzer.lookup_source_location(&module_address)?;
     let column = source
         .column
@@ -180,7 +178,7 @@ fn source_label(config: &UProbeConfig, analyzer: Option<&DwarfAnalyzer>) -> Opti
 
 fn inline_label(config: &UProbeConfig, analyzer: Option<&DwarfAnalyzer>) -> Option<&'static str> {
     let analyzer = analyzer?;
-    let module_address = module_address(config)?;
+    let module_address = module_address(config);
     analyzer
         .is_inline_at(&module_address)
         .map(|is_inline| if is_inline { "yes" } else { "no" })
@@ -207,10 +205,7 @@ fn print_visible_variables(
         println!("      visible variables: unavailable (no DWARF analyzer)");
         return;
     };
-    let Some(module_address) = module_address(config) else {
-        println!("      visible variables: unavailable (no PC)");
-        return;
-    };
+    let module_address = module_address(config);
 
     let visible = analyzer
         .resolve_pc(&module_address)

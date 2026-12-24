@@ -301,7 +301,6 @@ mod tests {
             &[],
             Some(123),
             None,
-            None,
         )
         .unwrap();
         ctx.module.verify().unwrap();

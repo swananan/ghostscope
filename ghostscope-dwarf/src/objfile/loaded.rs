@@ -11,6 +11,7 @@ use crate::{
     objfile::ModuleUnwindInfo,
     parser::{CompilationUnit, DetailedParser, DwarfParser},
 };
+use ghostscope_process::module_probe::FileOffset;
 use object::{Object, ObjectSegment};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -577,7 +578,7 @@ impl LoadedObjfile {
         self.unwind_info.compact_unwind_row(module, pc)
     }
 
-    pub(crate) fn vaddr_to_file_offset(&self, vaddr: u64) -> Option<u64> {
+    pub(crate) fn vaddr_to_file_offset(&self, vaddr: u64) -> Option<FileOffset> {
         if self._binary_mapped_file.data.is_empty() {
             return None;
         }
@@ -596,7 +597,7 @@ impl LoadedObjfile {
             if vaddr >= svaddr && vaddr < svaddr + ssize {
                 let (file_off, _file_sz) = seg.file_range();
                 let delta = vaddr - svaddr;
-                return Some(file_off.saturating_add(delta));
+                return Some(FileOffset(file_off.saturating_add(delta)));
             }
         }
 

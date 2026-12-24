@@ -86,7 +86,7 @@ pub async fn compile_and_load_script_for_tui(
                     );
                     log_attachment_hints();
                     for result in &mut results {
-                        if result.pc_address == config.function_address.unwrap_or(0) {
+                        if result.pc_address == config.function_address {
                             result.status =
                                 ExecutionStatus::Failed(format!("Failed to attach uprobe: {e:#}"));
                             success_count -= 1;
@@ -178,7 +178,7 @@ fn build_tui_results(
         trace_ids.push(trace_id);
 
         let (source_file, source_line, is_inline) = {
-            let addr = config.function_address.unwrap_or(0);
+            let addr = config.function_address;
             let module_address = ghostscope_dwarf::ModuleAddress::new(
                 std::path::PathBuf::from(&config.binary_path),
                 addr,
@@ -193,7 +193,7 @@ fn build_tui_results(
         };
 
         results.push(ScriptExecutionResult {
-            pc_address: config.function_address.unwrap_or(0),
+            pc_address: config.function_address,
             target_name: super::attach::target_display(config),
             binary_path: config.binary_path.clone(),
             status: ExecutionStatus::Success,

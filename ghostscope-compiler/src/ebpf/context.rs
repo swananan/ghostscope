@@ -607,24 +607,14 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         function_name: &str,
         trace_statements: &[crate::script::Statement],
         target_pid: Option<u32>,
-        compile_time_pc: Option<u64>,
-        module_path: Option<&str>,
+        compile_time_context: Option<CompileTimeContext>,
     ) -> Result<(FunctionValue<'ctx>, ghostscope_protocol::TraceContext)> {
         info!(
             "Starting program compilation with function: {}",
             function_name
         );
 
-        // Set the current trace_id and compile-time context for code generation
-        self.current_compile_time_context =
-            if let (Some(pc), Some(path)) = (compile_time_pc, module_path) {
-                Some(CompileTimeContext {
-                    pc_address: pc,
-                    module_path: path.to_string(),
-                })
-            } else {
-                None
-            };
+        self.current_compile_time_context = compile_time_context;
         self.prepare_backtrace_unwind_rows(trace_statements);
         let create_backtrace_tail_call_maps =
             self.should_generate_backtrace_tail_call_maps(trace_statements);
