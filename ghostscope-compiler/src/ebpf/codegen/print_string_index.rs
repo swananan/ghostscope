@@ -2,7 +2,7 @@ use super::*;
 
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Generate eBPF code for PrintStringIndex instruction
-    pub fn generate_print_string_index(&mut self, string_index: u16) -> Result<()> {
+    pub fn generate_print_string_index(&mut self, string_index: StringIndex) -> Result<()> {
         info!(
             "Generating PrintStringIndex instruction: index={}",
             string_index
@@ -115,7 +115,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let string_index_val = self
             .context
             .i16_type()
-            .const_int(string_index as u64, false);
+            .const_int(string_index.get() as u64, false);
         self.builder
             .build_store(string_index_i16_ptr, string_index_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store string_index: {e}")))?;

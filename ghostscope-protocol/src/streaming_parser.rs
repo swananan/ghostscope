@@ -3,6 +3,7 @@ use crate::format_template::FormatTemplateCache;
 use crate::trace_context::TraceContext;
 use crate::trace_event::*;
 use crate::{FormatConversion, FormatPart, FormatTemplate, TypeKind};
+use crate::{StringIndex, TypeIndex, VariableNameIndex};
 use tracing::{debug, warn};
 use zerocopy::FromBytes;
 
@@ -465,7 +466,7 @@ impl StreamingTraceParser {
                 let (data_struct, _) = PrintStringIndexData::read_from_prefix(inst_data)
                     .map_err(|_| "Invalid PrintStringIndex data".to_string())?;
 
-                let string_index = data_struct.string_index;
+                let string_index = StringIndex::from_wire(data_struct.string_index);
                 let string_content = trace_context
                     .get_string(string_index)
                     .ok_or_else(|| format!("Invalid string index: {string_index}"))?;
@@ -479,7 +480,7 @@ impl StreamingTraceParser {
                 let (data_struct, _) = PrintVariableIndexData::read_from_prefix(inst_data)
                     .map_err(|_| "Invalid PrintVariableIndex data".to_string())?;
 
-                let var_name_index = data_struct.var_name_index;
+                let var_name_index = VariableNameIndex::from_wire(data_struct.var_name_index);
                 let var_name = trace_context
                     .get_variable_name(var_name_index)
                     .ok_or_else(|| format!("Invalid variable index: {var_name_index}"))?;
@@ -496,7 +497,7 @@ impl StreamingTraceParser {
                     TypeKind::from_u8(data_struct.type_encoding).unwrap_or(TypeKind::Unknown);
 
                 // Use FormatPrinter with type context for enhanced formatting
-                let type_index = data_struct.type_index; // Copy to avoid packed field alignment issues
+                let type_index = TypeIndex::from_wire(data_struct.type_index); // Copy to avoid packed field alignment issues
                 tracing::debug!("streaming_parser - type_index = {}", type_index);
                 tracing::debug!(
                     "streaming_parser - TraceContext has {} types",
@@ -540,7 +541,7 @@ impl StreamingTraceParser {
                 let (data_struct, _) =
                     crate::trace_event::ExprErrorData::read_from_prefix(inst_data)
                         .map_err(|_| "Invalid ExprError data".to_string())?;
-                let si = data_struct.string_index;
+                let si = StringIndex::from_wire(data_struct.string_index);
                 let expr = match trace_context.get_string(si) {
                     Some(s) => s.to_string(),
                     None => format!("<INVALID_EXPR_INDEX_{si}>"),
@@ -567,14 +568,14 @@ impl StreamingTraceParser {
                     }
 
                     // Read complex variable header: var_name_index, type_index, access_path_len, status
-                    let var_name_index = u16::from_le_bytes([
+                    let var_name_index = VariableNameIndex::from_wire(u16::from_le_bytes([
                         inst_data[data_offset + PRINT_COMPLEX_FORMAT_ARG_VAR_NAME_INDEX_OFFSET],
                         inst_data[data_offset + PRINT_COMPLEX_FORMAT_ARG_VAR_NAME_INDEX_OFFSET + 1],
-                    ]);
-                    let type_index = u16::from_le_bytes([
+                    ]));
+                    let type_index = TypeIndex::from_wire(u16::from_le_bytes([
                         inst_data[data_offset + PRINT_COMPLEX_FORMAT_ARG_TYPE_INDEX_OFFSET],
                         inst_data[data_offset + PRINT_COMPLEX_FORMAT_ARG_TYPE_INDEX_OFFSET + 1],
-                    ]);
+                    ]));
                     let access_path_len = inst_data
                         [data_offset + PRINT_COMPLEX_FORMAT_ARG_ACCESS_PATH_LEN_OFFSET]
                         as usize;
@@ -615,7 +616,7 @@ impl StreamingTraceParser {
 
                 // Format borrowed arguments before compacting or reusing the input
                 // buffer. Only the completed output leaves this instruction parser.
-                let format_index = format_data.format_string_index;
+                let format_index = StringIndex::from_wire(format_data.format_string_index);
                 let formatted_output = match trace_context.get_string(format_index) {
                     Some(source) => FormatPrinter::format_complex_print_template(
                         format_templates.get_or_parse(format_index, source),
@@ -673,7 +674,7 @@ impl StreamingTraceParser {
                     .map_err(|_| "Invalid PrintComplexVariable data".to_string())?;
 
                 // Extract variable name
-                let var_name_index = data_struct.var_name_index;
+                let var_name_index = VariableNameIndex::from_wire(data_struct.var_name_index);
                 let var_name = trace_context
                     .get_variable_name(var_name_index)
                     .ok_or_else(|| format!("Invalid variable index: {var_name_index}"))?;
@@ -701,7 +702,7 @@ impl StreamingTraceParser {
                 // Get type information and format with status-aware printer
                 let formatted_value = FormatPrinter::format_complex_variable_with_status(
                     var_name_index,
-                    data_struct.type_index,
+                    TypeIndex::from_wire(data_struct.type_index),
                     &access_path,
                     var_data,
                     data_struct.status,
@@ -1026,7 +1027,7 @@ mod tests {
             .add_string("escaped {{}}: {} | {:x.2} | {:s.*} | {:s.n$}".into())
             .unwrap();
         let event = complex_format_event(
-            format_index,
+            format_index.get(),
             &[
                 &42u64.to_le_bytes(),
                 &[0xab, 0xcd, 0xef],
@@ -1212,7 +1213,7 @@ mod tests {
         ); // data_length
         inst.push(0u8); // reserved
                         // ExprErrorData payload
-        inst.extend_from_slice(&expr_idx.to_le_bytes()); // string_index
+        inst.extend_from_slice(&expr_idx.get().to_le_bytes()); // string_index
         inst.push(1u8); // error_code
         inst.push(0u8); // flags
         inst.extend_from_slice(&0x1234_5678_9abc_def0u64.to_le_bytes()); // failing_addr
@@ -1342,7 +1343,7 @@ mod tests {
         let string_index = trace_context
             .add_string("hello".to_string())
             .expect("add test string");
-        let event = print_string_event(7, string_index);
+        let event = print_string_event(7, string_index.get());
         let end_instruction_size =
             std::mem::size_of::<InstructionHeader>() + std::mem::size_of::<EndInstructionData>();
         let split = event.len() - end_instruction_size + 2;
@@ -1373,8 +1374,8 @@ mod tests {
         let string_index = trace_context
             .add_string("hello".to_string())
             .expect("add test string");
-        let first = print_string_event(1, string_index);
-        let second = print_string_event(2, string_index);
+        let first = print_string_event(1, string_index.get());
+        let second = print_string_event(2, string_index.get());
         let mut segment = first;
         segment.extend_from_slice(&second);
         let mut parser = StreamingTraceParser::new();

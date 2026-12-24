@@ -4,7 +4,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Generate eBPF code for PrintVariableIndex instruction
     pub fn generate_print_variable_index(
         &mut self,
-        var_name_index: u16,
+        var_name_index: VariableNameIndex,
         type_encoding: TypeKind,
         var_name: &str,
     ) -> Result<()> {
@@ -36,9 +36,9 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Generate successful variable instruction with data
     pub(super) fn generate_successful_variable_instruction(
         &mut self,
-        var_name_index: u16,
+        var_name_index: VariableNameIndex,
         type_encoding: TypeKind,
-        type_index: u16,
+        type_index: TypeIndex,
         var_name: &str,
     ) -> Result<()> {
         // Determine data size based on type
@@ -154,7 +154,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let var_name_index_val = self
             .context
             .i16_type()
-            .const_int(var_name_index as u64, false);
+            .const_int(var_name_index.get() as u64, false);
         self.builder
             .build_store(var_name_index_i16_ptr, var_name_index_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store var_name_index: {e}")))?;
@@ -237,7 +237,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 "type_index_i16_ptr",
             )
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to cast type_index ptr: {e}")))?;
-        let type_index_val = self.context.i16_type().const_int(type_index as u64, false);
+        let type_index_val = self
+            .context
+            .i16_type()
+            .const_int(type_index.get() as u64, false);
         self.builder
             .build_store(type_index_i16_ptr, type_index_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store type_index: {e}")))?;

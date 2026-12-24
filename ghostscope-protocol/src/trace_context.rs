@@ -10,6 +10,41 @@ use std::fmt;
 
 static DWARF_VALUE_PRESENTATION: ValuePresentation = ValuePresentation::Dwarf;
 
+// Wire fields all use u16. Keep their table identity until serialization.
+macro_rules! context_index {
+    ($name:ident, $table:ident) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(u16);
+
+        impl $name {
+            fn checked(index: usize) -> TraceContextResult<Self> {
+                u16::try_from(index)
+                    .map(Self)
+                    .map_err(|_| TraceContextOverflow::new(TraceContextTable::$table, index))
+            }
+
+            pub const fn from_wire(index: u16) -> Self {
+                Self(index)
+            }
+
+            pub const fn get(self) -> u16 {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+context_index!(StringIndex, Strings);
+context_index!(TypeIndex, Types);
+context_index!(VariableNameIndex, VariableNames);
+
 /// Trace context table identifiers used in overflow errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TraceContextTable {
@@ -127,23 +162,21 @@ impl TraceContext {
     }
 
     /// Add a string to the context and return its index
-    pub fn add_string(&mut self, s: String) -> TraceContextResult<u16> {
+    pub fn add_string(&mut self, s: String) -> TraceContextResult<StringIndex> {
         // Check if string already exists to avoid duplicates
         if let Some(index) = self.strings.iter().position(|existing| existing == &s) {
-            return Ok(index as u16);
+            return StringIndex::checked(index);
         }
 
         let index = self.strings.len();
-        if index > u16::MAX as usize {
-            return Err(TraceContextOverflow::new(TraceContextTable::Strings, index));
-        }
+        let key = StringIndex::checked(index)?;
 
         self.strings.push(s);
-        Ok(index as u16)
+        Ok(key)
     }
 
     /// Add a type to the context and return its index
-    pub fn add_type(&mut self, type_info: TypeInfo) -> TraceContextResult<u16> {
+    pub fn add_type(&mut self, type_info: TypeInfo) -> TraceContextResult<TypeIndex> {
         self.add_type_with_presentation(type_info, ValuePresentation::Dwarf)
     }
 
@@ -152,13 +185,11 @@ impl TraceContext {
         &mut self,
         type_info: TypeInfo,
         presentation: ValuePresentation,
-    ) -> TraceContextResult<u16> {
+    ) -> TraceContextResult<TypeIndex> {
         // For now, don't deduplicate types as they can be complex to compare
         // TODO: Implement type deduplication for performance optimization
         let index = self.types.len();
-        if index > u16::MAX as usize {
-            return Err(TraceContextOverflow::new(TraceContextTable::Types, index));
-        }
+        let key = TypeIndex::checked(index)?;
 
         // Debug: Log the type being added
         tracing::debug!("Adding type at index {}: {:#?}", index, type_info);
@@ -167,53 +198,58 @@ impl TraceContext {
             .resize(index, ValuePresentation::Dwarf);
         self.types.push(type_info);
         self.value_presentations.push(presentation);
-        Ok(index as u16)
+        Ok(key)
     }
 
     /// Add a variable name to the context and return its index
-    pub fn add_variable_name(&mut self, name: String) -> TraceContextResult<u16> {
+    pub fn add_variable_name(&mut self, name: String) -> TraceContextResult<VariableNameIndex> {
         // Check if variable name already exists to avoid duplicates
         if let Some(index) = self
             .variable_names
             .iter()
             .position(|existing| existing == &name)
         {
-            return Ok(index as u16);
+            return VariableNameIndex::checked(index);
         }
 
         let index = self.variable_names.len();
-        if index > u16::MAX as usize {
-            return Err(TraceContextOverflow::new(
-                TraceContextTable::VariableNames,
-                index,
-            ));
-        }
+        let key = VariableNameIndex::checked(index)?;
 
         self.variable_names.push(name);
-        Ok(index as u16)
+        Ok(key)
     }
 
     /// Get a string by index
-    pub fn get_string(&self, index: u16) -> Option<&str> {
-        self.strings.get(index as usize).map(|s| s.as_str())
+    pub fn get_string(&self, index: StringIndex) -> Option<&str> {
+        self.strings
+            .get(usize::from(index.get()))
+            .map(|s| s.as_str())
     }
 
-    /// Get a type by index
-    pub fn get_type(&self, index: u16) -> Option<&TypeInfo> {
-        self.types.get(index as usize)
+    /// Get a type by index. Indices from other tables cannot be substituted.
+    ///
+    /// ```compile_fail,E0308
+    /// let mut context = ghostscope_protocol::TraceContext::new();
+    /// let name = context.add_variable_name("counter".into()).unwrap();
+    /// context.get_type(name);
+    /// ```
+    pub fn get_type(&self, index: TypeIndex) -> Option<&TypeInfo> {
+        self.types.get(usize::from(index.get()))
     }
 
     /// Get the presentation for a type index, defaulting to physical DWARF
     /// formatting for contexts serialized before this table was introduced.
-    pub fn get_value_presentation(&self, index: u16) -> &ValuePresentation {
+    pub fn get_value_presentation(&self, index: TypeIndex) -> &ValuePresentation {
         self.value_presentations
-            .get(index as usize)
+            .get(usize::from(index.get()))
             .unwrap_or(&DWARF_VALUE_PRESENTATION)
     }
 
     /// Get a variable name by index
-    pub fn get_variable_name(&self, index: u16) -> Option<&str> {
-        self.variable_names.get(index as usize).map(|s| s.as_str())
+    pub fn get_variable_name(&self, index: VariableNameIndex) -> Option<&str> {
+        self.variable_names
+            .get(usize::from(index.get()))
+            .map(|s| s.as_str())
     }
 
     /// Get the number of strings in the context
@@ -282,9 +318,9 @@ mod tests {
         let idx2 = ctx.add_string("World".to_string()).unwrap();
         let idx3 = ctx.add_string("Hello".to_string()).unwrap(); // Duplicate
 
-        assert_eq!(idx1, 0);
-        assert_eq!(idx2, 1);
-        assert_eq!(idx3, 0); // Should return existing index
+        assert_eq!(idx1.get(), 0);
+        assert_eq!(idx2.get(), 1);
+        assert_eq!(idx3.get(), 0); // Should return existing index
 
         assert_eq!(ctx.get_string(idx1), Some("Hello"));
         assert_eq!(ctx.get_string(idx2), Some("World"));
@@ -299,9 +335,9 @@ mod tests {
         let idx2 = ctx.add_variable_name("name".to_string()).unwrap();
         let idx3 = ctx.add_variable_name("person".to_string()).unwrap(); // Duplicate
 
-        assert_eq!(idx1, 0);
-        assert_eq!(idx2, 1);
-        assert_eq!(idx3, 0); // Should return existing index
+        assert_eq!(idx1.get(), 0);
+        assert_eq!(idx2.get(), 1);
+        assert_eq!(idx3.get(), 0); // Should return existing index
 
         assert_eq!(ctx.get_variable_name(idx1), Some("person"));
         assert_eq!(ctx.get_variable_name(idx2), Some("name"));
@@ -337,8 +373,8 @@ mod tests {
         let idx1 = ctx.add_type(type1.clone()).unwrap();
         let idx2 = ctx.add_type(type2.clone()).unwrap();
 
-        assert_eq!(idx1, 0);
-        assert_eq!(idx2, 1);
+        assert_eq!(idx1.get(), 0);
+        assert_eq!(idx2.get(), 1);
 
         assert_eq!(ctx.get_type(idx1), Some(&type1));
         assert_eq!(ctx.get_type(idx2), Some(&type2));
@@ -553,7 +589,10 @@ mod tests {
         }"#;
         let ctx: TraceContext = serde_json::from_str(json).unwrap();
 
-        assert_eq!(ctx.get_value_presentation(0), &ValuePresentation::Dwarf);
+        assert_eq!(
+            ctx.get_value_presentation(TypeIndex::from_wire(0)),
+            &ValuePresentation::Dwarf
+        );
     }
 
     #[test]
@@ -573,9 +612,12 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(new_index, 1);
+        assert_eq!(new_index.get(), 1);
         assert_eq!(ctx.value_presentations.len(), ctx.types.len());
-        assert_eq!(ctx.get_value_presentation(0), &ValuePresentation::Dwarf);
+        assert_eq!(
+            ctx.get_value_presentation(TypeIndex::from_wire(0)),
+            &ValuePresentation::Dwarf
+        );
         assert_eq!(
             ctx.get_value_presentation(new_index),
             &ValuePresentation::Utf8String
@@ -596,9 +638,9 @@ mod tests {
             })
             .unwrap();
 
-        assert_eq!(str_idx, 0);
-        assert_eq!(var_idx, 0);
-        assert_eq!(type_idx, 0);
+        assert_eq!(str_idx.get(), 0);
+        assert_eq!(var_idx.get(), 0);
+        assert_eq!(type_idx.get(), 0);
 
         // Each table is independent
         assert_eq!(ctx.string_count(), 1);
@@ -634,6 +676,14 @@ mod tests {
 
         assert_eq!(err.table(), TraceContextTable::VariableNames);
         assert_eq!(err.attempted_index(), usize::from(u16::MAX) + 1);
+
+        // A deserialized table can also have an unaddressable duplicate.
+        ctx.variable_names.push("overflow".into());
+        assert_eq!(ctx.add_variable_name("overflow".into()).unwrap_err(), err);
+        assert_eq!(
+            ctx.add_variable_name("v65535".into()).unwrap().get(),
+            u16::MAX
+        );
     }
 }
 
@@ -664,6 +714,9 @@ mod diagnostic_tests {
                 detail: "unrecognized field layout".to_string(),
             },
         };
+        let encoded = serde_json::to_value(&note).unwrap();
+        assert_eq!(encoded["variable_index"], variable.get());
+        assert_eq!(encoded["type_index"], type_index.get());
         context.add_value_diagnostic(note.clone());
         context.add_value_diagnostic(note);
         let context: TraceContext =

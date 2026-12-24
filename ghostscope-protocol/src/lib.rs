@@ -94,7 +94,8 @@ pub use bpf_abi::{
 };
 
 pub use trace_context::{
-    TraceContext, TraceContextOverflow, TraceContextResult, TraceContextTable,
+    StringIndex, TraceContext, TraceContextOverflow, TraceContextResult, TraceContextTable,
+    TypeIndex, VariableNameIndex,
 };
 
 pub use format_printer::FormatPrinter;

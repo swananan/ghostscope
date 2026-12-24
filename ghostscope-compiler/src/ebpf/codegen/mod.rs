@@ -27,7 +27,8 @@ use ghostscope_protocol::trace_event::{
     VARIABLE_READ_ERROR_PAYLOAD_ERRNO_OFFSET, VARIABLE_READ_ERROR_PAYLOAD_LEN,
 };
 use ghostscope_protocol::{
-    FormatConversion, FormatLength, FormatTemplate, InstructionType, TraceContext, TypeKind,
+    FormatConversion, FormatLength, FormatTemplate, InstructionType, StringIndex, TraceContext,
+    TypeIndex, TypeKind, VariableNameIndex,
 };
 use inkwell::values::{BasicValueEnum, IntValue, PointerValue};
 use inkwell::AddressSpace;
@@ -37,8 +38,8 @@ use tracing::{debug, info, warn};
 /// Parameters for generating a PrintComplexVariable with runtime read
 #[derive(Debug, Clone)]
 struct PrintVarRuntimeMeta {
-    var_name_index: u16,
-    type_index: u16,
+    var_name_index: VariableNameIndex,
+    type_index: TypeIndex,
     access_path: String,
     data_len_limit: usize,
 }
@@ -178,8 +179,8 @@ enum ComplexArgSource<'ctx> {
 /// Argument descriptor for PrintComplexFormat
 #[derive(Debug, Clone)]
 struct ComplexArg<'ctx> {
-    var_name_index: u16,
-    type_index: u16,
+    var_name_index: VariableNameIndex,
+    type_index: TypeIndex,
     access_path: Vec<u8>,
     data_len: usize,
     source: ComplexArgSource<'ctx>,

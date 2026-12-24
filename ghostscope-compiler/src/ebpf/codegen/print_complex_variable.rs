@@ -3,8 +3,8 @@ use super::*;
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     pub(super) fn generate_print_complex_variable_computed(
         &mut self,
-        var_name_index: u16,
-        type_index: u16,
+        var_name_index: VariableNameIndex,
+        type_index: TypeIndex,
         byte_len: usize,
         value: IntValue<'ctx>,
         status: Option<IntValue<'ctx>>,
@@ -83,7 +83,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let var_name_index_val = self
             .context
             .i16_type()
-            .const_int(var_name_index as u64, false);
+            .const_int(var_name_index.get() as u64, false);
         let var_name_index_off =
             std::mem::offset_of!(PrintComplexVariableData, var_name_index) as u64;
         // SAFETY: var_name_index_off is generated from PrintComplexVariableData.
@@ -136,7 +136,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 "type_index_ptr_i16",
             )
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to cast type_index ptr: {e}")))?;
-        let type_index_val = self.context.i16_type().const_int(type_index as u64, false);
+        let type_index_val = self
+            .context
+            .i16_type()
+            .const_int(type_index.get() as u64, false);
         self.builder
             .build_store(type_index_ptr, type_index_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store type_index: {e}")))?;
@@ -368,8 +371,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         module_hint: Option<&str>,
     ) -> Result<()> {
         tracing::trace!(
-            var_name_index = meta.var_name_index,
-            type_index = meta.type_index,
+            var_name_index = meta.var_name_index.get(),
+            type_index = meta.type_index.get(),
             access_path = %meta.access_path,
             type_size = dwarf_type.size(),
             data_len_limit = meta.data_len_limit,
@@ -479,7 +482,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let var_name_index_val = self
             .context
             .i16_type()
-            .const_int(meta.var_name_index as u64, false);
+            .const_int(meta.var_name_index.get() as u64, false);
         // Store var_name_index at offset offsetof(PrintComplexVariableData, var_name_index)
         let var_name_index_off =
             std::mem::offset_of!(PrintComplexVariableData, var_name_index) as u64;
@@ -510,7 +513,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .build_store(var_name_index_ptr_i16, var_name_index_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store var_name_index: {e}")))?;
         tracing::trace!(
-            var_name_index = meta.var_name_index,
+            var_name_index = meta.var_name_index.get(),
             "generate_print_complex_variable_runtime: wrote var_name_index"
         );
 
@@ -541,12 +544,12 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let type_index_val = self
             .context
             .i16_type()
-            .const_int(meta.type_index as u64, false);
+            .const_int(meta.type_index.get() as u64, false);
         self.builder
             .build_store(type_index_ptr, type_index_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store type_index: {e}")))?;
         tracing::trace!(
-            type_index = meta.type_index,
+            type_index = meta.type_index.get(),
             "generate_print_complex_variable_runtime: wrote type_index"
         );
 

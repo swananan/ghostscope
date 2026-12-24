@@ -4,7 +4,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     /// Generate ExprError instruction with expression string index and error code/flags
     pub fn generate_expr_error(
         &mut self,
-        expr_string_index: u16,
+        expr_string_index: StringIndex,
         error_code_iv: inkwell::values::IntValue<'ctx>,
         flags_iv: inkwell::values::IntValue<'ctx>,
         failing_addr_iv: inkwell::values::IntValue<'ctx>,
@@ -90,7 +90,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let si_val = self
             .context
             .i16_type()
-            .const_int(expr_string_index as u64, false);
+            .const_int(expr_string_index.get() as u64, false);
         self.builder
             .build_store(si_i16_ptr, si_val)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store string_index: {e}")))?;

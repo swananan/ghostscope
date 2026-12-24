@@ -1748,7 +1748,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
     pub(super) fn emit_current_condition_exprerror(
         &mut self,
-        expr_index: u16,
+        expr_index: StringIndex,
         name_prefix: &str,
     ) -> Result<()> {
         let cond_err_ptr = self.get_or_create_cond_error_slot()?;
