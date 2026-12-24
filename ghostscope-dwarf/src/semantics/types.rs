@@ -39,8 +39,6 @@ impl TypeLoc {
         let cu = crate::CuId(self.cu_off.0 as u64, self.object);
         crate::TypeId {
             array_dimension: 0,
-            module,
-            cu,
             importing_cu: self.importing_cu,
             die: crate::DieRef {
                 module,

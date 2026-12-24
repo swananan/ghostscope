@@ -699,8 +699,6 @@ mod tests {
         crate::TypeId {
             array_dimension: 0,
             importing_cu: None,
-            module,
-            cu,
             die: crate::DieRef {
                 module,
                 cu,

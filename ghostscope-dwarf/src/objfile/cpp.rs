@@ -275,7 +275,7 @@ impl LoadedObjfile {
                 entry.attr_value(gimli::DW_AT_enum_class),
                 Some(gimli::AttributeValue::Flag(true))
             ))
-        .then(|| loc.type_id(id.module)))
+        .then(|| loc.type_id(id.die.module)))
     }
     pub(crate) fn cpp_referent(&self, id: TypeId) -> Result<Option<(TypeId, TypeInfo)>> {
         let Some(loc) = self.cpp_normalized_type(id)? else {
@@ -300,7 +300,7 @@ impl LoadedObjfile {
         let target = crate::semantics::resolve_type_ref_with_origins(self.dwarf(), &entry, &unit)?
             .ok_or_else(|| anyhow::anyhow!("missing C++ referent"))?
             .in_context(loc.semantic_cu());
-        let ty = target.type_id(id.module);
+        let ty = target.type_id(id.die.module);
         let summary = self
             .detailed_shallow_type_loc(target)
             .ok_or_else(|| anyhow::anyhow!("missing referent type"))?;
@@ -362,7 +362,7 @@ impl LoadedObjfile {
                 let Some(ty) = normalize_type_loc(dwarf, self, ty)? else {
                     return Ok(None);
                 };
-                types.push(ty.in_context(loc.semantic_cu()).type_id(id.module));
+                types.push(ty.in_context(loc.semantic_cu()).type_id(id.die.module));
             }
             pack = Some(types);
         }
@@ -386,7 +386,7 @@ impl LoadedObjfile {
             let record = unit.entry(loc.die_off)?;
             let name = resolve_name_with_origins(dwarf, &unit, &record)?.unwrap_or_default();
             let index = if name.starts_with("_Head_base<") {
-                self.first_template_value(loc.type_id(id.module))?
+                self.first_template_value(loc.type_id(id.die.module))?
                     .and_then(|n| usize::try_from(n).ok())
             } else {
                 None
@@ -420,7 +420,9 @@ impl LoadedObjfile {
                     pending.push((ty, offset));
                 } else if let Some(i) = index {
                     anyhow::ensure!(
-                        fields.insert(i, (offset, ty.type_id(id.module))).is_none(),
+                        fields
+                            .insert(i, (offset, ty.type_id(id.die.module)))
+                            .is_none(),
                         "duplicate tuple field"
                     );
                 }
@@ -448,7 +450,7 @@ impl LoadedObjfile {
                 die_off: c.die_offset,
                 importing_cu: c.importing_cu,
             };
-            let id = loc.type_id(element.module);
+            let id = loc.type_id(element.die.module);
             if id.die.cu != element.die.cu {
                 continue;
             }

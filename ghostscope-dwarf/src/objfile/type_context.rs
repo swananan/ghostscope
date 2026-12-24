@@ -21,13 +21,9 @@ fn debug_info_offset(cu: CuId) -> gimli::DebugInfoOffset {
 }
 
 pub(super) fn type_loc(type_id: TypeId) -> Result<TypeLoc> {
-    if type_id.cu != type_id.die.cu || type_id.module != type_id.die.module {
-        return Err(anyhow::anyhow!("inconsistent TypeId identity: {type_id:?}"));
-    }
-
     Ok(TypeLoc {
-        object: type_id.cu.1,
-        cu_off: debug_info_offset(type_id.cu),
+        object: type_id.die.cu.1,
+        cu_off: debug_info_offset(type_id.die.cu),
         die_off: gimli::UnitOffset(
             usize::try_from(type_id.die.offset).map_err(|_| {
                 anyhow::anyhow!("type DIE offset does not fit this host: {type_id:?}")
@@ -145,14 +141,14 @@ fn type_metadata_from_dwarf(
     current: TypeId,
 ) -> Result<Option<CompilationUnitMetadata>> {
     let Some(mut metadata) =
-        compilation_unit_metadata_from_dwarf(dwarf, current.module, current.cu)?
+        compilation_unit_metadata_from_dwarf(dwarf, current.die.module, current.die.cu)?
     else {
         return Ok(None);
     };
     if let Some(importing_cu) = current.importing_cu {
         if metadata.language == SourceLanguage::Unknown || metadata.producer.is_none() {
             if let Some(importer) =
-                compilation_unit_metadata_from_dwarf(dwarf, current.module, importing_cu)?
+                compilation_unit_metadata_from_dwarf(dwarf, current.die.module, importing_cu)?
             {
                 if metadata.language == SourceLanguage::Unknown {
                     metadata.language = importer.language;
@@ -700,7 +696,7 @@ impl LoadedObjfile {
                         };
                         return Ok(Children::Direct((
                             declaration,
-                            ty.in_context(loc.semantic_cu()).type_id(root.module),
+                            ty.in_context(loc.semantic_cu()).type_id(root.die.module),
                         )));
                     }
                 }
@@ -753,7 +749,7 @@ impl LoadedObjfile {
                 }
                 .ok_or_else(|| anyhow::anyhow!("unnamed C++ base class"))?;
                 subobjects.push(Base {
-                    ty: base.type_id(root.module),
+                    ty: base.type_id(root.die.module),
                     name,
                     offset,
                 });
@@ -810,7 +806,10 @@ impl LoadedObjfile {
         }
         projected_type_loc(self.dwarf(), self, current_loc, segment).map(|loc| {
             loc.map(|loc| {
-                type_id_from_loc(current.module, loc.in_context(current_loc.semantic_cu()))
+                type_id_from_loc(
+                    current.die.module,
+                    loc.in_context(current_loc.semantic_cu()),
+                )
             })
         })
     }
@@ -833,7 +832,10 @@ impl LoadedObjfile {
         )
         .map(|loc| {
             loc.map(|loc| {
-                type_id_from_loc(current.module, loc.in_context(current_loc.semantic_cu()))
+                type_id_from_loc(
+                    current.die.module,
+                    loc.in_context(current_loc.semantic_cu()),
+                )
             })
         })
     }
@@ -887,7 +889,7 @@ impl LoadedObjfile {
         };
 
         Ok(Some((
-            type_id_from_loc(current.module, parameter_loc),
+            type_id_from_loc(current.die.module, parameter_loc),
             summary,
         )))
     }

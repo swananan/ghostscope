@@ -14,14 +14,14 @@ async fn supplementary_rust_types_inherit_importer_metadata() -> anyhow::Result<
                 .plan_global_access_read_plan(&fixture.binary, "payload", &path)?
                 .expect("Rust tuple element plan");
             let id = plan.type_id.expect("tuple element identity");
-            assert_eq!(id.cu.1, DwarfObjectId::Supplementary);
+            assert_eq!(id.die.cu.1, DwarfObjectId::Supplementary);
             let origin = analyzer.type_origin(id)?.expect("inherited origin");
             assert_eq!(origin.language, ghostscope_dwarf::SourceLanguage::Rust);
             assert_eq!(origin.rustc_version().unwrap().minor, 88);
-            assert_eq!(origin.cu, id.cu);
+            assert_eq!(origin.cu, id.die.cu);
             assert_eq!(origin.dwarf_version, if standard { 5 } else { 4 });
             let physical = analyzer
-                .compilation_unit_metadata(id.module, id.cu)?
+                .compilation_unit_metadata(id.die.module, id.die.cu)?
                 .unwrap();
             assert_eq!(physical.language, ghostscope_dwarf::SourceLanguage::Unknown);
             assert!(physical.producer.is_none());
@@ -84,7 +84,7 @@ async fn supplementary_types_support_member_projection_and_imported_name_lookup(
                 .plan_global_access_read_plan(&fixture.binary, "payload", &path)?
                 .expect("member plan");
             assert_eq!(
-                plan.type_id.expect("member type identity").cu.1,
+                plan.type_id.expect("member type identity").die.cu.1,
                 DwarfObjectId::Supplementary
             );
             assert_eq!(
@@ -130,7 +130,7 @@ async fn inline_origins_and_abstract_parameters_retain_supplementary_identity() 
             DwarfObjectId::Supplementary
         );
         assert_eq!(
-            parameter.type_id.expect("parameter type").cu.1,
+            parameter.type_id.expect("parameter type").die.cu.1,
             DwarfObjectId::Supplementary
         );
         assert_eq!(
@@ -308,13 +308,13 @@ async fn real_dwz_rust_types_keep_tuple_access_and_value_adapters() -> anyhow::R
                 .plan_global_access_read_plan(&first, "PAYLOAD", &path)?
                 .unwrap();
             let id = tuple.type_id.unwrap();
-            assert_eq!(id.cu.1 == DwarfObjectId::Supplementary, supplemented);
+            assert_eq!(id.die.cu.1 == DwarfObjectId::Supplementary, supplemented);
             let origin = analyzer.type_origin(id)?.unwrap();
             assert_eq!(origin.language, ghostscope_dwarf::SourceLanguage::Rust);
             assert!(origin.rustc_version().is_some());
             if supplemented {
                 let physical = analyzer
-                    .compilation_unit_metadata(id.module, id.cu)?
+                    .compilation_unit_metadata(id.die.module, id.die.cu)?
                     .unwrap();
                 assert_eq!(physical.language, ghostscope_dwarf::SourceLanguage::Unknown);
                 assert!(physical.producer.is_none());
@@ -323,7 +323,7 @@ async fn real_dwz_rust_types_keep_tuple_access_and_value_adapters() -> anyhow::R
                 .plan_global_access_read_plan(&first, "MESSAGE", &VariableAccessPath::default())?
                 .unwrap();
             let id = message.type_id.unwrap();
-            assert_eq!(id.cu.1 == DwarfObjectId::Supplementary, supplemented);
+            assert_eq!(id.die.cu.1 == DwarfObjectId::Supplementary, supplemented);
             let resolved = ghostscope_dwarf::ResolvedType::new(
                 message.dwarf_type.unwrap(),
                 ghostscope_dwarf::TypeIdentity::Dwarf(id),
