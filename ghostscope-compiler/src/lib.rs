@@ -14,6 +14,7 @@ pub use ghostscope_process::{
 };
 use script::parser::ParseError;
 use std::borrow::Cow;
+use std::num::NonZeroUsize;
 use tracing::info;
 
 pub fn hello() -> &'static str {
@@ -214,7 +215,7 @@ pub struct CompileOptions {
     pub backtrace_depth: u8,
     /// Optional single-address filter: if set, only the Nth (1-based) address
     /// resolved for a target will be compiled. When None, compile all.
-    pub selected_index: Option<usize>,
+    pub selected_index: Option<NonZeroUsize>,
     /// Optional PID filter strategy override.
     /// When None, compiler falls back to HostTgid using compile_script(pid).
     pub pid_filter_spec: Option<PidFilterSpec>,

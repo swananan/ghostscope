@@ -9,6 +9,7 @@ use ghostscope_loader::{BacktraceUnwindRowsAppendStats, EventLossStats, GhostSco
 use ghostscope_protocol::BacktraceUnwindRow;
 use ghostscope_protocol::ParsedTraceEvent;
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
@@ -54,7 +55,7 @@ pub struct AddTraceParams {
     pub loader: Option<GhostScopeLoader>,
     pub supports_backtrace_runtime_updates: bool,
     pub ebpf_function_name: String,
-    pub address_global_index: Option<usize>,
+    pub address_global_index: Option<NonZeroUsize>,
     pub value_diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
 }
 

@@ -6,6 +6,7 @@ use crate::core::{
 use crate::tui::{dwarf_loader, info_handlers, source_handlers, trace_handlers};
 use anyhow::Result;
 use ghostscope_ui::{EventRegistry, RuntimeChannels, RuntimeCommand, RuntimeStatus, UiTraceEvent};
+use std::num::NonZeroUsize;
 use tokio::sync::mpsc::error::TrySendError;
 use tracing::{error, info, warn};
 
@@ -639,7 +640,7 @@ async fn report_tui_backtrace_runtime_refresh(
 async fn compile_script_for_tui_details(
     session: &mut Option<GhostSession>,
     script: &str,
-    selected_index: Option<usize>,
+    selected_index: Option<NonZeroUsize>,
     compile_options: &ghostscope_compiler::CompileOptions,
 ) -> ghostscope_ui::events::ScriptCompilationDetails {
     info!("Executing script: {}", script);
@@ -711,7 +712,7 @@ async fn handle_execute_script(
     session: &mut Option<GhostSession>,
     runtime_channels: &mut RuntimeChannels,
     script: String,
-    selected_index: Option<usize>,
+    selected_index: Option<NonZeroUsize>,
     compile_options: &ghostscope_compiler::CompileOptions,
 ) {
     let details =
