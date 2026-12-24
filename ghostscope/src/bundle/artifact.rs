@@ -1,5 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use ghostscope_compiler::{script::TracePattern, CompilationResult, UProbeConfig};
+use ghostscope_process::module_probe::FileOffset;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -166,10 +167,11 @@ impl Bundle {
                 Ok(Probe {
                     module,
                     function_name: config.function_name,
-                    function_address: config.function_address.context("probe has no address")?,
+                    function_address: config.function_address,
                     uprobe_offset: config
                         .uprobe_offset
-                        .context("probe has no attachment offset")?,
+                        .context("probe has no attachment offset")?
+                        .0,
                     ebpf_bytecode: config.ebpf_bytecode,
                     ebpf_function_name: config.ebpf_function_name,
                     assigned_trace_id: config.assigned_trace_id,
@@ -452,8 +454,8 @@ impl Bundle {
                     trace_pattern: TracePattern::Address(probe.function_address),
                     binary_path: paths[probe.module].clone(),
                     function_name: probe.function_name,
-                    function_address: Some(probe.function_address),
-                    uprobe_offset: Some(probe.uprobe_offset),
+                    function_address: probe.function_address,
+                    uprobe_offset: Some(FileOffset(probe.uprobe_offset)),
                     target_pid: pid,
                     ebpf_bytecode: probe.ebpf_bytecode,
                     ebpf_function_name: probe.ebpf_function_name,
@@ -560,8 +562,8 @@ mod tests {
                 .map(|index| Probe {
                     module: index,
                     function_name: None,
-                    function_address: 1,
-                    uprobe_offset: 1,
+                    function_address: 0x401234,
+                    uprobe_offset: 0x1234,
                     ebpf_bytecode: b"\x7fELF".to_vec(),
                     ebpf_function_name: "probe".into(),
                     assigned_trace_id: index as u32,
@@ -614,6 +616,11 @@ mod tests {
         bundle.probes[1].module = 1;
         let result =
             bundle.into_compilation(&["/new/main".into(), "/new/library".into()], Some(123));
+        assert_eq!(result.uprobe_configs[0].function_address, 0x401234);
+        assert_eq!(
+            result.uprobe_configs[0].uprobe_offset,
+            Some(FileOffset(0x1234))
+        );
         assert_eq!(result.uprobe_configs[0].binary_path, "/new/main");
         assert_eq!(result.uprobe_configs[1].binary_path, "/new/library");
         assert!(result

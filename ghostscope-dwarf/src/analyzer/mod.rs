@@ -13,6 +13,7 @@ use crate::{
     RuntimeTextSymbol,
 };
 use ghostscope_debuginfod::DebuginfodClient;
+use ghostscope_process::module_probe::FileOffset;
 use object::{Object, ObjectSection};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1074,7 +1075,7 @@ impl DwarfAnalyzer {
         &self,
         module_path: P,
         vaddr: u64,
-    ) -> Option<u64> {
+    ) -> Option<FileOffset> {
         let path_buf = module_path.as_ref().to_path_buf();
         if let Some(module_data) = self.modules.get(&path_buf) {
             module_data.vaddr_to_file_offset(vaddr)

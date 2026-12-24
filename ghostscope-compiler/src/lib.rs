@@ -9,7 +9,7 @@ use ebpf::context::CodeGenError;
 pub use ghostscope_dwarf::RuntimeCapabilities;
 use ghostscope_dwarf::{BpfRecoveryKind, BpfRecoveryPlan, CompactUnwindRow};
 use ghostscope_process::module_probe;
-pub use ghostscope_process::{PidFilterSpec, PidNamespaceId};
+pub use ghostscope_process::{module_probe::FileOffset, PidFilterSpec, PidNamespaceId};
 use script::parser::ParseError;
 use std::borrow::Cow;
 use tracing::info;

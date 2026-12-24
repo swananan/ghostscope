@@ -11,7 +11,7 @@ pub(super) fn target_display(config: &ghostscope_compiler::UProbeConfig) -> Stri
     {
         return format!("{module}:\"{name}\"");
     }
-    let addr_disp = config.function_address.unwrap_or(0);
+    let addr_disp = config.function_address;
     config
         .function_name
         .clone()
@@ -24,22 +24,19 @@ pub(super) fn log_uprobe_configs(
 ) {
     info!("Attaching {} uprobe configurations", uprobe_configs.len());
     for (i, config) in uprobe_configs.iter().enumerate() {
-        let fallback_name = format!("{:#x}", config.function_address.unwrap_or(0));
+        let fallback_name = format!("{:#x}", config.function_address);
+        let offset = config
+            .uprobe_offset
+            .map(|offset| format!("{offset:#x}"))
+            .unwrap_or_else(|| "<unresolved>".into());
+        let name = config.function_name.as_ref().unwrap_or(&fallback_name);
         if include_trace_id {
             info!(
-                "  Config {}: {:?} -> 0x{:x} (trace_id: {})",
-                i,
-                config.function_name.as_ref().unwrap_or(&fallback_name),
-                config.uprobe_offset.unwrap_or(0),
+                "  Config {i}: {name:?} -> {offset} (trace_id: {})",
                 config.assigned_trace_id
             );
         } else {
-            info!(
-                "  Config {}: {:?} -> 0x{:x}",
-                i,
-                config.function_name.as_ref().unwrap_or(&fallback_name),
-                config.uprobe_offset.unwrap_or(0)
-            );
+            info!("  Config {i}: {name:?} -> {offset}");
         }
     }
 }
@@ -58,6 +55,9 @@ pub(super) async fn create_and_attach_loader(
     compile_options: &ghostscope_compiler::CompileOptions,
     attach_target: Option<&str>,
 ) -> Result<GhostScopeLoader> {
+    let uprobe_offset = config
+        .uprobe_offset
+        .context("No uprobe offset available in config")?;
     info!(
         "Creating new eBPF loader with {} bytes of bytecode for trace_id {}",
         config.ebpf_bytecode.len(),
@@ -264,10 +264,6 @@ pub(super) async fn create_and_attach_loader(
     apply_pid_alias_for_session(session, compile_options);
     apply_cached_offsets_for_session_pid(session);
 
-    let Some(uprobe_offset) = config.uprobe_offset else {
-        return Err(anyhow::anyhow!("No uprobe offset available in config"));
-    };
-
     if let Some(ref function_name) = config.function_name {
         info!(
             "Attaching to function '{}' at offset 0x{:x} in {} using eBPF function '{}'",
@@ -317,7 +313,7 @@ pub(super) async fn register_attached_trace(
                 trace_id: config.assigned_trace_id,
                 target: target_display.clone(),
                 script_content: script.to_string(),
-                pc: config.function_address.unwrap_or(0),
+                pc: config.function_address,
                 binary_path: config.binary_path.clone(),
                 target_display: target_display.clone(),
                 pid_context: crate::trace::instance::TracePidContext {

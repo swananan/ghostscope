@@ -81,8 +81,7 @@ pub(crate) fn report_value_diagnostics(
         for message in config.trace_context.value_diagnostic_messages() {
             eprintln!(
                 "Display note · trace {} at 0x{:x}: {message}",
-                config.assigned_trace_id,
-                config.function_address.unwrap_or(0)
+                config.assigned_trace_id, config.function_address
             );
         }
     }

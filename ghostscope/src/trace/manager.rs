@@ -173,8 +173,6 @@ impl TraceManager {
                     target_display: params.target_display.clone(),
                     pc: params.pc,
                     binary_path: params.binary_path.clone(),
-                    pid_context: params.pid_context,
-                    ebpf_function_name: params.ebpf_function_name.clone(),
                 },
                 self.event_sender.clone(),
                 self.fatal_sender.clone(),

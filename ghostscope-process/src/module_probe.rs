@@ -9,6 +9,16 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+/// Absolute byte offset in an ELF file, used for uprobe attachment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileOffset(pub u64);
+
+impl std::fmt::LowerHex for FileOffset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
 /// Borrow a module path for APIs that use UTF-8 strings as file names or keys.
 pub fn module_path_str(path: &Path) -> Result<&str> {
     path.to_str()

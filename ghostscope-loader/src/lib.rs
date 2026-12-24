@@ -108,6 +108,8 @@ pub use error::{LoaderError, Result};
 mod uprobe;
 use uprobe::UprobeAttachmentParams;
 
+pub use ghostscope_process::module_probe::FileOffset;
+
 // Use shared map types from ghostscope-process
 use ghostscope_process::pinned_bpf_maps::{
     bpffs_mount_hint_for_pin_path, bt_module_row_ranges_pin_path, bt_unwind_rows_pin_path,
@@ -371,7 +373,7 @@ fn drain_readable_perf_cpu_buffers(
 
 /// Attach one location using the same scope for initial attachment and reattachment.
 enum UProbeAttachLocation<'a> {
-    AbsoluteOffset(u64),
+    AbsoluteOffset(FileOffset),
     Function(&'a str),
 }
 
@@ -384,7 +386,7 @@ impl<'a> UProbeAttachLocation<'a> {
     ) -> std::result::Result<UProbeLinkId, ProgramError> {
         let scope = uprobe_scope(pid)?;
         match self {
-            Self::AbsoluteOffset(offset) => program.attach([offset], target, scope),
+            Self::AbsoluteOffset(offset) => program.attach([offset.0], target, scope),
             Self::Function(fn_name) => program.attach([fn_name], target, scope),
         }
     }
@@ -679,12 +681,12 @@ impl GhostScopeLoader {
     // Uprobe Management
     // ============================================================================
 
-    /// Attach to a uprobe at the specified function offset
+    /// Attach by absolute ELF file offset or, if absent, by function name.
     pub fn attach_uprobe(
         &mut self,
         target_binary: &str,
         function_name: &str,
-        offset: Option<u64>,
+        offset: Option<FileOffset>,
         pid: Option<i32>,
     ) -> Result<()> {
         self.attach_uprobe_with_program_name(target_binary, function_name, offset, pid, None)
@@ -758,7 +760,7 @@ impl GhostScopeLoader {
         &mut self,
         target_binary: &str,
         function_name: &str,
-        offset: Option<u64>,
+        offset: Option<FileOffset>,
         pid: Option<i32>,
         program_name: Option<&str>,
     ) -> Result<()> {

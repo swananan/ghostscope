@@ -1,4 +1,3 @@
-use super::instance::TracePidContext;
 use anyhow::Result;
 use ghostscope_loader::{BacktraceUnwindRowsAppendStats, EventLossStats, GhostScopeLoader};
 use ghostscope_protocol::{BacktraceUnwindRow, ParsedTraceEvent};
@@ -42,8 +41,6 @@ pub(super) struct TraceActorConfig {
     pub target_display: String,
     pub pc: u64,
     pub binary_path: String,
-    pub pid_context: TracePidContext,
-    pub ebpf_function_name: String,
 }
 
 enum TraceCommand {
@@ -356,20 +353,11 @@ fn enable_loader(
         "Enabling trace {} for target '{}' at PC 0x{:x} in binary '{}'",
         config.trace_id, config.target_display, config.pc, config.binary_path
     );
-    if loader.get_attachment_info().is_some() {
-        loader
-            .reattach_uprobe()
-            .map_err(|err| anyhow::anyhow!("Failed to re-attach uprobe: {err}"))?;
-    } else {
-        loader
-            .attach_uprobe(
-                &config.binary_path,
-                &config.ebpf_function_name,
-                Some(config.pc),
-                config.pid_context.attach_pid.map(|pid| pid as i32),
-            )
-            .map_err(|err| anyhow::anyhow!("Failed to attach uprobe: {err}"))?;
-    }
+    // Actors receive an attached loader. Reuse its original attachment
+    // parameters, including the file offset and any target path override.
+    loader
+        .reattach_uprobe()
+        .map_err(|err| anyhow::anyhow!("Failed to re-attach uprobe: {err}"))?;
 
     info!("Successfully enabled trace {}", config.trace_id);
     Ok(())
