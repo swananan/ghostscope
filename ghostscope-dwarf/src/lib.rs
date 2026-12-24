@@ -15,7 +15,7 @@ pub(crate) mod language;
 pub use language::cpp::containers::{BlockCursor, Traversal, TraversalLayout};
 pub use language::cpp::object::{HandleKind, Object as CppObject};
 pub use language::rust::object::{RustBranch, RustObject};
-pub use language::{SequenceExtent, SequenceLayout};
+pub use language::SequenceLayout;
 pub(crate) mod loader;
 pub(crate) mod objfile;
 pub(crate) mod parser;

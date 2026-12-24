@@ -5,9 +5,9 @@ use super::value::sequences::vec_capacity;
 use crate::language::ValueAdapterContext;
 use crate::{
     strip_type_aliases, ProjectedValueRead, ProjectedViewFieldCapture, ResolvedType,
-    RingSequenceLength, SequenceExtent, SequenceLayout, TypeInfo, TypeProjection,
-    TypeProjectionLayout, ValueCapturePlan, ValueNestedVariantCondition, ValuePresentation,
-    ValueReadPlan, VariableAccessSegment,
+    RingSequenceLength, SequenceLayout, TypeInfo, TypeProjection, TypeProjectionLayout,
+    ValueCapturePlan, ValueNestedVariantCondition, ValuePresentation, ValueReadPlan,
+    VariableAccessSegment,
 };
 use std::path::Path;
 
@@ -51,19 +51,17 @@ fn word(p: &TypeProjection) -> Option<u64> {
 
 pub(crate) fn describe(plan: ValueReadPlan) -> Option<RustObject> {
     let root = strip_type_aliases(&plan.root_type.summary);
-    let sequence = |data, extent, stride| SequenceLayout {
-        data,
-        extent,
-        stride,
-        inline: false,
-    };
     Some(match plan.capture {
         ValueCapturePlan::IndirectBytes {
             data,
             length,
             excluded_tail_bytes: 0,
         } if plan.presentation == ValuePresentation::Utf8String => {
-            let layout = sequence(word(&data)?, SequenceExtent::Count(word(&length)?), 1);
+            let layout = SequenceLayout::Count {
+                data: word(&data)?,
+                length: word(&length)?,
+                stride: 1,
+            };
             RustObject::String(layout, Box::new(data.resolved_type))
         }
         ValueCapturePlan::IndirectSequence {
@@ -73,14 +71,20 @@ pub(crate) fn describe(plan: ValueReadPlan) -> Option<RustObject> {
         } => {
             let data = word(&data)?;
             let length = word(&length)?;
-            let extent = match vec_capacity(root, data, length) {
-                Some(capacity) => SequenceExtent::Buffer { length, capacity },
-                None => SequenceExtent::Count(length),
+            let layout = match vec_capacity(root, data, length) {
+                Some(capacity) => SequenceLayout::Buffer {
+                    data,
+                    length,
+                    capacity,
+                    stride: element_stride,
+                },
+                None => SequenceLayout::Count {
+                    data,
+                    length,
+                    stride: element_stride,
+                },
             };
-            RustObject::Sequence(
-                sequence(data, extent, element_stride),
-                Box::new(plan.sequence_element?),
-            )
+            RustObject::Sequence(layout, Box::new(plan.sequence_element?))
         }
         ValueCapturePlan::IndirectRingSequence {
             data,
@@ -93,15 +97,14 @@ pub(crate) fn describe(plan: ValueReadPlan) -> Option<RustObject> {
             let RingSequenceLength::Explicit(length) = *length else {
                 return None;
             };
-            let extent = SequenceExtent::Ring {
+            let layout = SequenceLayout::Ring {
+                data: word(&data)?,
+                stride: element_stride,
                 length: word(&length)?,
                 start: word(&start)?,
                 capacity: word(&capacity)?,
             };
-            RustObject::Sequence(
-                sequence(word(&data)?, extent, element_stride),
-                Box::new(plan.sequence_element?),
-            )
+            RustObject::Sequence(layout, Box::new(plan.sequence_element?))
         }
         ValueCapturePlan::IndirectHashTable { length, .. }
         | ValueCapturePlan::IndirectBTree { length, .. } => RustObject::Collection {
