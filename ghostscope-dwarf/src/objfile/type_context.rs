@@ -623,10 +623,11 @@ impl LoadedObjfile {
         qualifier: &[String],
         field: &str,
     ) -> Result<(crate::MemberLayout, TypeId)> {
-        use crate::language::cpp::{self, Base, Children};
+        use crate::binary::DwarfReader;
+        use crate::language::cpp::{self, Base, LocalLookup};
         use crate::parser::DetailedParser;
         let dwarf = self.dwarf();
-        let selected = cpp::select_member(root, qualifier, field, |current, wanted| {
+        let record_for = |current| -> Result<_> {
             let loc = normalize_type_loc(dwarf, self, type_loc(current)?)?
                 .ok_or_else(|| anyhow::anyhow!("missing C++ record definition"))?;
             let unit = loc.unit(dwarf)?;
@@ -644,63 +645,14 @@ impl LoadedObjfile {
                 record.attr(gimli::DW_AT_declaration).is_none(),
                 "incomplete C++ record definition"
             );
-            let mut tree = unit.entries_tree(Some(loc.die_off))?;
-            let root_entry = tree.root()?;
-            let mut children = root_entry.children();
             let is_union = record.tag() == gimli::DW_TAG_union_type;
-            let mut edges = Vec::new();
-            while let Some(child) = children.next()? {
-                let entry = child.entry();
-                if wanted.is_none() && entry.tag() == gimli::DW_TAG_inheritance {
-                    edges.push(entry.offset());
-                } else if wanted.is_some()
-                    && entry.tag() == gimli::DW_TAG_member
-                    && resolve_name_with_origins(dwarf, &unit, entry)?.is_none()
-                    && (is_union || entry.attr(gimli::DW_AT_data_member_location).is_some())
-                    && entry.attr(gimli::DW_AT_declaration).is_none()
-                    && entry.attr(gimli::DW_AT_bit_size).is_none()
-                {
-                    // Anonymous unions and structs inject members into this scope.
-                    // Follow the physical subobject only for unqualified lookup.
-                    edges.push(entry.offset());
-                } else if let Some(wanted) = wanted {
-                    if matches!(
-                        entry.tag(),
-                        gimli::DW_TAG_member | gimli::DW_TAG_variable | gimli::DW_TAG_subprogram
-                    ) && resolve_name_with_origins(dwarf, &unit, entry)?.as_deref()
-                        == Some(wanted)
-                    {
-                        anyhow::ensure!(
-                            entry.tag() == gimli::DW_TAG_member
-                                && entry.attr(gimli::DW_AT_declaration).is_none(),
-                            "'{field}' is not an instance data member"
-                        );
-                        anyhow::ensure!(
-                            is_union
-                                || entry.attr(gimli::DW_AT_data_bit_offset).is_some()
-                                || (entry.attr(gimli::DW_AT_data_member_location).is_some()
-                                    && DetailedParser::static_data_member_offset(
-                                        entry,
-                                        &unit,
-                                        "C++ member projection"
-                                    )
-                                    .is_some()),
-                            "unsupported C++ member location for '{field}'"
-                        );
-                        let ty = resolve_type_ref_with_origins(dwarf, entry, &unit)?.ok_or_else(
-                            || anyhow::anyhow!("missing type for C++ member '{field}'"),
-                        )?;
-                        let declaration = TypeLoc {
-                            die_off: entry.offset(),
-                            ..loc
-                        };
-                        return Ok(Children::Direct((
-                            declaration,
-                            ty.in_context(loc.semantic_cu()).type_id(root.die.module),
-                        )));
-                    }
-                }
-            }
+            Ok((loc, unit, is_union))
+        };
+        let resolve_edges = |loc: TypeLoc,
+                             unit: &gimli::Unit<DwarfReader>,
+                             is_union: bool,
+                             edges: Vec<gimli::UnitOffset>|
+         -> Result<Vec<Base>> {
             let mut subobjects = Vec::new();
             for offset in edges {
                 let edge = unit.entry(offset)?;
@@ -719,14 +671,14 @@ impl LoadedObjfile {
                     None => None,
                     Some(_) => DetailedParser::static_data_member_offset(
                         &edge,
-                        &unit,
+                        unit,
                         "C++ subobject projection",
                     ),
                 }
                 .ok_or_else(|| {
                     anyhow::anyhow!("missing or dynamic C++ base offset for '{field}'")
                 })?;
-                let base = resolve_type_definition_ref_with_origins(dwarf, &edge, &unit)?
+                let base = resolve_type_definition_ref_with_origins(dwarf, &edge, unit)?
                     .ok_or_else(|| anyhow::anyhow!("missing C++ base type"))?;
                 let base = normalize_type_loc(dwarf, self, base.in_context(loc.semantic_cu()))?
                     .ok_or_else(|| anyhow::anyhow!("incomplete C++ base type"))?;
@@ -754,8 +706,77 @@ impl LoadedObjfile {
                     offset,
                 });
             }
-            Ok(Children::Subobjects(subobjects))
-        })?;
+            Ok(subobjects)
+        };
+        let bases = |current| {
+            let (loc, unit, is_union) = record_for(current)?;
+            let mut tree = unit.entries_tree(Some(loc.die_off))?;
+            let root_entry = tree.root()?;
+            let mut children = root_entry.children();
+            let mut edges = Vec::new();
+            while let Some(child) = children.next()? {
+                let entry = child.entry();
+                if entry.tag() == gimli::DW_TAG_inheritance {
+                    edges.push(entry.offset());
+                }
+            }
+            resolve_edges(loc, &unit, is_union, edges)
+        };
+        let lookup = |current, wanted: &str| {
+            let (loc, unit, is_union) = record_for(current)?;
+            let mut tree = unit.entries_tree(Some(loc.die_off))?;
+            let root_entry = tree.root()?;
+            let mut children = root_entry.children();
+            let mut edges = Vec::new();
+            while let Some(child) = children.next()? {
+                let entry = child.entry();
+                if entry.tag() == gimli::DW_TAG_member
+                    && resolve_name_with_origins(dwarf, &unit, entry)?.is_none()
+                    && (is_union || entry.attr(gimli::DW_AT_data_member_location).is_some())
+                    && entry.attr(gimli::DW_AT_declaration).is_none()
+                    && entry.attr(gimli::DW_AT_bit_size).is_none()
+                {
+                    // Anonymous unions and structs inject members into this scope.
+                    // Follow the physical subobject only for unqualified lookup.
+                    edges.push(entry.offset());
+                } else if matches!(
+                    entry.tag(),
+                    gimli::DW_TAG_member | gimli::DW_TAG_variable | gimli::DW_TAG_subprogram
+                ) && resolve_name_with_origins(dwarf, &unit, entry)?.as_deref()
+                    == Some(wanted)
+                {
+                    anyhow::ensure!(
+                        entry.tag() == gimli::DW_TAG_member
+                            && entry.attr(gimli::DW_AT_declaration).is_none(),
+                        "'{field}' is not an instance data member"
+                    );
+                    anyhow::ensure!(
+                        is_union
+                            || entry.attr(gimli::DW_AT_data_bit_offset).is_some()
+                            || (entry.attr(gimli::DW_AT_data_member_location).is_some()
+                                && DetailedParser::static_data_member_offset(
+                                    entry,
+                                    &unit,
+                                    "C++ member projection"
+                                )
+                                .is_some()),
+                        "unsupported C++ member location for '{field}'"
+                    );
+                    let ty = resolve_type_ref_with_origins(dwarf, entry, &unit)?
+                        .ok_or_else(|| anyhow::anyhow!("missing type for C++ member '{field}'"))?;
+                    let declaration = TypeLoc {
+                        die_off: entry.offset(),
+                        ..loc
+                    };
+                    return Ok(LocalLookup::Direct((
+                        declaration,
+                        ty.in_context(loc.semantic_cu()).type_id(root.die.module),
+                    )));
+                }
+            }
+            resolve_edges(loc, &unit, is_union, edges).map(LocalLookup::Anonymous)
+        };
+        let selected = cpp::select_member(root, qualifier, field, bases, lookup)?;
         // Use the selected member DIE, even when a derived declaration
         // hides its name in the flattened presentation summary.
         let (declaration, member_type) = selected.member;
