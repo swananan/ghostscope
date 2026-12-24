@@ -240,8 +240,14 @@ struct BacktraceRuntimeRefreshTask {
     timeout: Duration,
     budget: RuntimeBacktraceLoadBudget,
     baseline: Arc<ProcessManager>,
-    handle: tokio::task::JoinHandle<BacktraceRuntimeRefreshTaskOutcome>,
-    result: Option<BacktraceRuntimeRefreshTaskOutcome>,
+    state: RefreshState,
+}
+
+#[derive(Debug)]
+enum RefreshState {
+    Running(tokio::task::JoinHandle<BacktraceRuntimeRefreshTaskOutcome>),
+    /// The worker has completed but the coordinator is busy.
+    Ready(BacktraceRuntimeRefreshTaskOutcome),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1082,8 +1088,7 @@ impl GhostSession {
             timeout,
             budget,
             baseline,
-            handle,
-            result: None,
+            state: RefreshState::Running(handle),
         });
         info!(
             runtime_pid = observation.runtime_pid,
@@ -1098,52 +1103,27 @@ impl GhostSession {
     pub async fn poll_backtrace_runtime_module_refresh(
         &mut self,
     ) -> Result<Option<BacktraceRuntimeRefreshOutcome>> {
-        let Some(task) = self.backtrace_runtime_refresh_task.as_mut() else {
+        let Some(mut task) = self.backtrace_runtime_refresh_task.take() else {
             return Ok(None);
         };
-        if task.result.is_none() {
-            if !task.handle.is_finished() {
-                return Ok(None);
-            }
-            task.result = Some(
-                match (&mut task.handle).now_or_never().expect("finished worker") {
-                    Ok(result) => result,
-                    Err(error) => BacktraceRuntimeRefreshTaskOutcome::Prepared(
-                        BacktraceRuntimePreparedOutcome::Failed {
-                            attempted_cookie: None,
-                            error: format!("backtrace runtime task failed: {error}"),
-                        },
-                    ),
-                },
-            );
-        }
-        let coordinator = Arc::clone(&self.coordinator);
-        let needs_mapping = matches!(
-            task.result,
-            Some(BacktraceRuntimeRefreshTaskOutcome::Prepared(
-                BacktraceRuntimePreparedOutcome::Loaded { .. }
-                    | BacktraceRuntimePreparedOutcome::AlreadyLoaded(_)
-                    | BacktraceRuntimePreparedOutcome::AlreadyAttempted(_)
-            ))
-        );
-        let mut coordinator = if needs_mapping {
-            match coordinator.try_lock() {
-                Ok(guard) => Some(guard),
-                Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-                Err(std::sync::TryLockError::Poisoned(_)) => {
-                    anyhow::bail!("coordinator mutex poisoned")
+        let task_result = match task.state {
+            RefreshState::Running(ref mut handle) => match handle.now_or_never() {
+                None => {
+                    self.backtrace_runtime_refresh_task = Some(task);
+                    return Ok(None);
                 }
-            }
-        } else {
-            None
+                Some(Ok(outcome)) => outcome,
+                Some(Err(error)) => BacktraceRuntimeRefreshTaskOutcome::Prepared(
+                    BacktraceRuntimePreparedOutcome::Failed {
+                        attempted_cookie: None,
+                        error: format!("backtrace runtime task failed: {error}"),
+                    },
+                ),
+            },
+            RefreshState::Ready(outcome) => outcome,
         };
-        let task = self
-            .backtrace_runtime_refresh_task
-            .take()
-            .expect("runtime refresh task was present");
         let observation = task.observation;
         let timeout = task.timeout;
-        let task_result = task.result.expect("completed worker result");
         let mut mapping_published = true;
         if let BacktraceRuntimeRefreshTaskOutcome::Prepared(
             BacktraceRuntimePreparedOutcome::Loaded { resolved, .. }
@@ -1151,7 +1131,20 @@ impl GhostSession {
             | BacktraceRuntimePreparedOutcome::AlreadyAttempted(resolved),
         ) = &task_result
         {
-            let coordinator = coordinator.as_mut().expect("mapping publication guard");
+            let mut guard = match self.coordinator.try_lock() {
+                Ok(guard) => guard,
+                Err(error) => {
+                    task.state = RefreshState::Ready(task_result);
+                    self.backtrace_runtime_refresh_task = Some(task);
+                    return match error {
+                        std::sync::TryLockError::WouldBlock => Ok(None),
+                        std::sync::TryLockError::Poisoned(_) => {
+                            anyhow::bail!("coordinator mutex poisoned")
+                        }
+                    };
+                }
+            };
+            let coordinator = &mut *guard;
             if coordinator.apply_runtime_pid_snapshot(
                 resolved.proc_pid,
                 task.baseline
@@ -1175,8 +1168,6 @@ impl GhostSession {
                 mapping_published = false;
             }
         }
-        drop(coordinator);
-
         if let Some(state) = self
             .backtrace_runtime_observations
             .get_mut(&observation)
@@ -1240,8 +1231,7 @@ impl GhostSession {
                     timeout,
                     budget: task.budget,
                     baseline: task.baseline,
-                    handle,
-                    result: None,
+                    state: RefreshState::Running(handle),
                 });
                 return Ok(None);
             }
@@ -1566,7 +1556,9 @@ impl Drop for GhostSession {
     fn drop(&mut self) {
         if let Some(task) = self.backtrace_runtime_refresh_task.take() {
             task.budget.cancel();
-            task.handle.abort();
+            if let RefreshState::Running(handle) = task.state {
+                handle.abort();
+            }
         }
     }
 }
@@ -1853,11 +1845,40 @@ mod tests {
             timeout,
             budget: RuntimeBacktraceLoadBudget::new(timeout),
             baseline: Arc::new(ProcessManager::new()),
-            handle: tokio::spawn(
-                async move { BacktraceRuntimeRefreshTaskOutcome::Prepared(prepared) },
-            ),
-            result: None,
+            state: RefreshState::Running(tokio::spawn(async move {
+                BacktraceRuntimeRefreshTaskOutcome::Prepared(prepared)
+            })),
         });
+        // Poll twice under contention. The second poll must reuse the completed
+        // result, and the symbols must still be published once the lock is free.
+        let coordinator = Arc::clone(&session.coordinator);
+        tokio::time::timeout(timeout, async {
+            loop {
+                tokio::task::yield_now().await;
+                let _guard = coordinator.lock().unwrap();
+                let mut retry = || {
+                    assert!(session
+                        .poll_backtrace_runtime_module_refresh()
+                        .now_or_never()
+                        .unwrap()
+                        .unwrap()
+                        .is_none());
+                    matches!(
+                        session
+                            .backtrace_runtime_refresh_task
+                            .as_ref()
+                            .map(|task| &task.state),
+                        Some(RefreshState::Ready(_))
+                    )
+                };
+                if retry() {
+                    assert!(retry());
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
         let published = tokio::time::timeout(timeout, async {
             loop {
                 let outcome = session
@@ -1943,8 +1964,7 @@ mod tests {
             timeout,
             budget: RuntimeBacktraceLoadBudget::new(timeout),
             baseline,
-            handle,
-            result: None,
+            state: RefreshState::Running(handle),
         });
         tokio::time::timeout(timeout, async {
             while session.backtrace_runtime_refresh_task.is_some() {
