@@ -42,14 +42,30 @@ struct RingCaptureConfig {
     length_kind: RingCaptureLengthKind,
 }
 
+/// How the descriptor's length field determines the logical element count.
+#[derive(Clone, Copy)]
+enum SequenceBounds {
+    Count,
+    PointerRange { capacity_offset: u64 },
+    Ring(RingCaptureConfig),
+}
+
+impl SequenceBounds {
+    fn contiguous(range_capacity: Option<u64>) -> Self {
+        match range_capacity {
+            Some(capacity_offset) => Self::PointerRange { capacity_offset },
+            None => Self::Count,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum IndirectCaptureShape {
     Bytes,
     Sequence {
         element_stride: u64,
         max_elements: usize,
-        ring: Option<RingCaptureConfig>,
-        range_capacity: Option<u64>,
+        bounds: SequenceBounds,
     },
 }
 
@@ -63,8 +79,15 @@ impl IndirectCaptureShape {
 
     fn reservation_factor(self) -> usize {
         match self {
-            Self::Sequence { ring: Some(_), .. } => 2,
-            Self::Bytes | Self::Sequence { ring: None, .. } => 1,
+            Self::Sequence {
+                bounds: SequenceBounds::Ring(_),
+                ..
+            } => 2,
+            Self::Bytes
+            | Self::Sequence {
+                bounds: SequenceBounds::Count | SequenceBounds::PointerRange { .. },
+                ..
+            } => 1,
         }
     }
 }
@@ -2193,8 +2216,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     shape: IndirectCaptureShape::Sequence {
                         element_stride: *element_stride,
                         max_elements: *max_elements,
-                        range_capacity: *range_capacity,
-                        ring: None,
+                        bounds: SequenceBounds::contiguous(*range_capacity),
                     },
                 },
             ),
@@ -2236,8 +2258,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         shape: IndirectCaptureShape::Sequence {
                             element_stride: *element_stride,
                             max_elements: *max_elements,
-                            range_capacity: None,
-                            ring: Some(RingCaptureConfig {
+                            bounds: SequenceBounds::Ring(RingCaptureConfig {
                                 start_offset: *start_offset,
                                 start_access_size: *start_access_size,
                                 capacity_offset: *capacity_offset,
@@ -3084,8 +3105,7 @@ mod complex_format_layout_tests {
                 IndirectCaptureShape::Sequence {
                     element_stride: 4,
                     max_elements: 3,
-                    range_capacity: None,
-                    ring: Some(RingCaptureConfig {
+                    bounds: SequenceBounds::Ring(RingCaptureConfig {
                         start_offset: 8,
                         start_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
                         capacity_offset: 24,
@@ -3384,6 +3404,28 @@ mod complex_format_layout_tests {
     }
 
     #[test]
+    fn pointer_range_emitter_checks_order_and_whole_elements() {
+        let llvm_ir = indirect_emitter_ir(IndirectCaptureConfig {
+            data_offset: 0,
+            data_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+            length_offset: 8,
+            length_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
+            excluded_tail_bytes: 0,
+            max_len: 16,
+            shape: IndirectCaptureShape::Sequence {
+                element_stride: 4,
+                max_elements: 4,
+                bounds: SequenceBounds::contiguous(Some(16)),
+            },
+        });
+
+        assert!(llvm_ir.contains("range_ordered"));
+        assert!(llvm_ir.contains("range_whole_elements"));
+        assert!(llvm_ir.contains("range_count"));
+        assert!(!llvm_ir.contains("indirect_ring_metadata_valid"));
+    }
+
+    #[test]
     fn indirect_sequence_emitter_records_count_and_scales_by_dwarf_stride() {
         let llvm_ir = indirect_emitter_ir(IndirectCaptureConfig {
             data_offset: 0,
@@ -3395,8 +3437,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 4,
                 max_elements: 2,
-                range_capacity: None,
-                ring: None,
+                bounds: SequenceBounds::Count,
             },
         });
 
@@ -3437,8 +3478,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 0,
                 max_elements: 4,
-                range_capacity: None,
-                ring: None,
+                bounds: SequenceBounds::Count,
             },
         });
 
@@ -3458,8 +3498,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 4,
                 max_elements: 4,
-                range_capacity: None,
-                ring: Some(RingCaptureConfig {
+                bounds: SequenceBounds::Ring(RingCaptureConfig {
                     start_offset: 8,
                     start_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
                     capacity_offset: 24,
@@ -3470,6 +3509,7 @@ mod complex_format_layout_tests {
         });
 
         assert!(llvm_ir.contains("indirect_ring_metadata_valid"));
+        assert!(!llvm_ir.contains("range_ordered"));
         assert!(llvm_ir.contains("indirect_ring_first_address"));
         assert!(llvm_ir.contains("indirect_ring_second_payload"));
         assert!(llvm_ir.contains("indirect_ring_first_payload_len = zext i32"));
@@ -3493,8 +3533,7 @@ mod complex_format_layout_tests {
             shape: IndirectCaptureShape::Sequence {
                 element_stride: 4,
                 max_elements: 4,
-                range_capacity: None,
-                ring: Some(RingCaptureConfig {
+                bounds: SequenceBounds::Ring(RingCaptureConfig {
                     start_offset: 8,
                     start_access_size: ghostscope_dwarf::MemoryAccessSize::U64,
                     capacity_offset: 24,

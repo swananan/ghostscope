@@ -129,10 +129,6 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             return Ok(());
         }
         let i64_type = self.context.i64_type();
-        let ring_config = match capture.shape {
-            IndirectCaptureShape::Sequence { ring, .. } => ring,
-            IndirectCaptureShape::Bytes => None,
-        };
         let data_member = self
             .builder
             .build_int_add(
@@ -163,7 +159,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             "indirect_length_metadata",
         )?;
         let length_value = length_read.value.into_int_value();
-        let ring_reads = if let Some(ring) = ring_config {
+        let ring_reads = if let IndirectCaptureShape::Sequence {
+            bounds: SequenceBounds::Ring(ring),
+            ..
+        } = capture.shape
+        {
             let start_member = self
                 .builder
                 .build_int_add(
@@ -234,7 +234,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         let mut metadata_valid = None;
         let range_read = if let IndirectCaptureShape::Sequence {
             element_stride,
-            range_capacity: Some(offset),
+            bounds: SequenceBounds::PointerRange { capacity_offset },
             ..
         } = capture.shape
         {
@@ -242,7 +242,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                 .builder
                 .build_int_add(
                     descriptor.value,
-                    i64_type.const_int(offset, false),
+                    i64_type.const_int(capacity_offset, false),
                     "range_capacity_address",
                 )
                 .map_err(|e| CodeGenError::Builder(e.to_string()))?;

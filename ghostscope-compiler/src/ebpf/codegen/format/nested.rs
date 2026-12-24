@@ -136,8 +136,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                     shape: IndirectCaptureShape::Sequence {
                         element_stride: *element_stride,
                         max_elements: *max_elements,
-                        range_capacity: *range_capacity,
-                        ring: None,
+                        bounds: SequenceBounds::contiguous(*range_capacity),
                     },
                 },
             ),
@@ -178,8 +177,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
                         shape: IndirectCaptureShape::Sequence {
                             element_stride: *element_stride,
                             max_elements: *max_elements,
-                            range_capacity: None,
-                            ring: Some(RingCaptureConfig {
+                            bounds: SequenceBounds::Ring(RingCaptureConfig {
                                 start_offset: *start_offset,
                                 start_access_size: *start_access_size,
                                 capacity_offset: *capacity_offset,
