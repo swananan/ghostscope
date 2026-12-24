@@ -1,4 +1,5 @@
 use ghostscope_dwarf::LoadedModuleRuntimeInfo;
+use ghostscope_process::module_probe::ModuleProbe;
 use ghostscope_process::pinned_bpf_maps::ProcModuleOffsetsValue;
 use ghostscope_process::{runtime_pid_candidates_for_proc, PidOffsetsEntry, ProcessManager};
 use std::collections::BTreeSet;
@@ -28,13 +29,16 @@ pub struct ResolvedBacktraceRuntimeModule {
     pub cookie: u64,
     pub module: LoadedModuleRuntimeInfo,
     pub entries: Vec<PidOffsetsEntry>,
-    pub probe: Option<Box<ghostscope_process::module_probe::ModuleProbe>>,
 }
 
 /// Result of matching an observation to a current process mapping.
 #[derive(Debug)]
 pub enum BacktraceRuntimeModuleResolution {
-    Resolved(ResolvedBacktraceRuntimeModule),
+    Resolved {
+        snapshot: ResolvedBacktraceRuntimeModule,
+        /// The validated ELF mapping is consumed by metadata parsing.
+        probe: Box<ModuleProbe>,
+    },
     Unavailable,
     IdentityChanged,
 }
@@ -144,14 +148,16 @@ impl BacktraceRuntimeRunner {
                 return BacktraceRuntimeModuleResolution::IdentityChanged;
             }
         };
-        BacktraceRuntimeModuleResolution::Resolved(ResolvedBacktraceRuntimeModule {
-            observation,
-            proc_pid,
-            cookie: entry.cookie,
-            module: runtime_module_from_entry(&entry),
-            entries,
-            probe: Some(Box::new(probe)),
-        })
+        BacktraceRuntimeModuleResolution::Resolved {
+            snapshot: ResolvedBacktraceRuntimeModule {
+                observation,
+                proc_pid,
+                cookie: entry.cookie,
+                module: runtime_module_from_entry(&entry),
+                entries,
+            },
+            probe: Box::new(probe),
+        }
     }
 
     /// Resolve one target-mode observation without trying its raw IP in any
