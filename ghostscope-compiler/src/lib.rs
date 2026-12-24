@@ -159,7 +159,7 @@ fn format_value_adapter_rejection(report: &ghostscope_dwarf::ValueAdapterReport)
 }
 
 // Public re-exports from script::compiler module
-pub use script::compiler::{CompilationResult, UProbeConfig};
+pub use script::compiler::{CompilationResult, TraceId, UProbeConfig};
 
 /// Event output map type for eBPF tracing
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

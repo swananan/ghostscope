@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use ghostscope_compiler::{script::TracePattern, CompilationResult, UProbeConfig};
+use ghostscope_compiler::{script::TracePattern, CompilationResult, TraceId, UProbeConfig};
 use ghostscope_process::module_probe::FileOffset;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -175,7 +175,7 @@ impl Bundle {
                         .get(),
                     ebpf_bytecode: config.ebpf_bytecode,
                     ebpf_function_name: config.ebpf_function_name,
-                    assigned_trace_id: config.assigned_trace_id,
+                    assigned_trace_id: config.assigned_trace_id.get(),
                     trace_context: config.trace_context,
                     resolved_address_index: config.resolved_address_index,
                     backtrace,
@@ -336,7 +336,7 @@ impl Bundle {
                 "duplicate trace ID in bundle"
             );
             ensure!(
-                probe.assigned_trace_id < u32::MAX,
+                TraceId::new(probe.assigned_trace_id).is_some(),
                 "invalid trace ID in bundle"
             );
             ensure!(
@@ -478,7 +478,8 @@ impl Bundle {
                     target_pid: pid,
                     ebpf_bytecode: probe.ebpf_bytecode,
                     ebpf_function_name: probe.ebpf_function_name,
-                    assigned_trace_id: probe.assigned_trace_id,
+                    assigned_trace_id: TraceId::new(probe.assigned_trace_id)
+                        .context("invalid trace ID in bundle")?,
                     trace_context: probe.trace_context,
                     backtrace_unwind_rows: rows,
                     backtrace_module_row_ranges: ranges,
@@ -494,7 +495,7 @@ impl Bundle {
             failed_targets: Vec::new(),
             next_available_trace_id: configs
                 .iter()
-                .map(|p| p.assigned_trace_id + 1)
+                .map(|p| p.assigned_trace_id.next_cursor())
                 .max()
                 .unwrap_or(0),
             uprobe_configs: configs,

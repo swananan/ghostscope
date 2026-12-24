@@ -174,7 +174,7 @@ fn build_tui_results(
     let mut failed_count = 0;
 
     for config in compilation_result.uprobe_configs.iter() {
-        let trace_id = config.assigned_trace_id;
+        let trace_id = config.assigned_trace_id.get();
         trace_ids.push(trace_id);
 
         let (source_file, source_line, is_inline) = {
