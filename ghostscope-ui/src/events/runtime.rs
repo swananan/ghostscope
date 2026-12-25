@@ -145,7 +145,9 @@ pub enum LoadStatus {
 /// Execution status for individual script targets
 #[derive(Debug, Clone)]
 pub enum ExecutionStatus {
-    Success,
+    Success {
+        trace_id: ghostscope_protocol::TraceId,
+    },
     Failed(String),  // Contains error message
     Skipped(String), // Contains reason for skipping
 }
@@ -166,13 +168,25 @@ pub struct ScriptExecutionResult {
 /// Detailed compilation result for a script with multiple targets
 #[derive(Debug, Clone)]
 pub struct ScriptCompilationDetails {
-    pub trace_ids: Vec<u32>, // List of generated trace IDs (one per successful compilation)
     pub results: Vec<ScriptExecutionResult>,
-    pub total_count: usize,
-    pub success_count: usize,
-    pub failed_count: usize,
     /// Non-fatal diagnostics that did not prevent healthy trace targets from loading.
     pub warnings: Vec<String>,
+}
+
+impl ScriptCompilationDetails {
+    /// Successful and failed targets. Skipped targets count towards neither.
+    pub fn counts(&self) -> (usize, usize) {
+        let mut successful = 0;
+        let mut failed = 0;
+        for result in &self.results {
+            match result.status {
+                ExecutionStatus::Success { .. } => successful += 1,
+                ExecutionStatus::Failed(_) => failed += 1,
+                ExecutionStatus::Skipped(_) => {}
+            }
+        }
+        (successful, failed)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -190,7 +204,7 @@ pub enum RuntimeStatus {
     },
     DwarfLoadingFailed(String),
     ScriptCompilationCompleted {
-        details: ScriptCompilationDetails, // Contains trace_ids, success/failed counts and results
+        details: ScriptCompilationDetails,
     },
     UprobeAttached {
         function: String,

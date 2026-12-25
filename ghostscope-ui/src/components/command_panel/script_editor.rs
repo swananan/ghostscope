@@ -788,38 +788,33 @@ impl ScriptEditor {
         let success_emoji = emoji_config.get_script_status(crate::ui::emoji::ScriptStatus::Success);
         let error_emoji = emoji_config.get_script_status(crate::ui::emoji::ScriptStatus::Error);
 
-        let summary_emoji = if compilation_details.failed_count > 0 {
+        let (success_count, failed_count) = compilation_details.counts();
+        let summary_emoji = if failed_count > 0 {
             error_emoji
         } else {
             success_emoji
         };
 
         // Format with colors: green for successful (if > 0), red for failed (if > 0)
-        let success_part = if compilation_details.success_count > 0 {
-            format!(
-                "\x1b[32m{} successful\x1b[0m",
-                compilation_details.success_count
-            )
+        let success_part = if success_count > 0 {
+            format!("\x1b[32m{} successful\x1b[0m", success_count)
         } else {
-            format!("{} successful", compilation_details.success_count)
+            format!("{} successful", success_count)
         };
 
-        let failed_part = if compilation_details.failed_count > 0 {
-            format!("\x1b[31m{} failed\x1b[0m", compilation_details.failed_count)
+        let failed_part = if failed_count > 0 {
+            format!("\x1b[31m{} failed\x1b[0m", failed_count)
         } else {
-            format!("{} failed", compilation_details.failed_count)
+            format!("{} failed", failed_count)
         };
 
         result.push(format!(
             "{summary_emoji} Trace Results: {success_part}, {failed_part}"
         ));
 
-        // List all successful traces
-        let mut trace_idx = 0;
         for exec_result in &compilation_details.results {
             match &exec_result.status {
-                crate::events::ExecutionStatus::Success => {
-                    let trace_id = compilation_details.trace_ids.get(trace_idx).copied();
+                crate::events::ExecutionStatus::Success { trace_id } => {
                     // Build classification + source string if available
                     let class_part = match exec_result.is_inline {
                         Some(true) => "inline",
@@ -831,34 +826,15 @@ impl ScriptEditor {
                         _ => String::new(),
                     };
 
-                    if let Some(tid) = trace_id {
-                        if class_part.is_empty() && src_part.is_empty() {
-                            result.push(format!(
-                                "  • {} (0x{:x}) → trace_id: {}",
-                                exec_result.target_name, exec_result.pc_address, tid
-                            ));
-                        } else {
-                            result.push(format!(
-                                "  • {} (0x{:x}) — {}{} → trace_id: {}",
-                                exec_result.target_name,
-                                exec_result.pc_address,
-                                class_part,
-                                src_part,
-                                tid
-                            ));
-                        }
-                        trace_idx += 1;
-                    } else if class_part.is_empty() && src_part.is_empty() {
-                        result.push(format!(
-                            "  • {} (0x{:x}) → trace attached",
-                            exec_result.target_name, exec_result.pc_address
-                        ));
+                    let location = if class_part.is_empty() && src_part.is_empty() {
+                        String::new()
                     } else {
-                        result.push(format!(
-                            "  • {} (0x{:x}) — {}{} → trace attached",
-                            exec_result.target_name, exec_result.pc_address, class_part, src_part
-                        ));
-                    }
+                        format!(" — {class_part}{src_part}")
+                    };
+                    result.push(format!(
+                        "  • {} (0x{:x}){location} → trace_id: {trace_id}",
+                        exec_result.target_name, exec_result.pc_address
+                    ));
                 }
                 crate::events::ExecutionStatus::Failed(error) => {
                     result.push(format!(

@@ -653,9 +653,12 @@ async fn compile_script_for_tui_details(
         let details =
             match crate::script::compile_and_load_script_for_tui(script, session, &options).await {
                 Ok(details) => {
+                    let (success, failed) = details.counts();
                     info!(
                         "✓ Script compilation completed: {} total, {} success, {} failed",
-                        details.total_count, details.success_count, details.failed_count
+                        success + failed,
+                        success,
+                        failed
                     );
                     details
                 }
@@ -663,7 +666,6 @@ async fn compile_script_for_tui_details(
                     error!("❌ Script compilation failed: {}", e);
                     // Return details with all failures
                     ghostscope_ui::events::ScriptCompilationDetails {
-                        trace_ids: vec![],
                         results: vec![ghostscope_ui::events::ScriptExecutionResult {
                             pc_address: 0,
                             target_name: script.to_string(),
@@ -674,9 +676,6 @@ async fn compile_script_for_tui_details(
                             is_inline: None,
                             value_diagnostics: Vec::new(),
                         }],
-                        total_count: 1,
-                        success_count: 0,
-                        failed_count: 1,
                         warnings: Vec::new(),
                     }
                 }
@@ -686,7 +685,6 @@ async fn compile_script_for_tui_details(
     } else {
         // No session available - return details with failure
         ghostscope_ui::events::ScriptCompilationDetails {
-            trace_ids: vec![],
             results: vec![ghostscope_ui::events::ScriptExecutionResult {
                 pc_address: 0,
                 target_name: script.to_string(),
@@ -699,9 +697,6 @@ async fn compile_script_for_tui_details(
                 is_inline: None,
                 value_diagnostics: Vec::new(),
             }],
-            total_count: 1,
-            success_count: 0,
-            failed_count: 1,
             warnings: Vec::new(),
         }
     }
@@ -724,80 +719,23 @@ async fn handle_execute_script(
     info_handlers::publish_trace_locations(session, runtime_channels);
 }
 
-fn recalculate_script_compilation_counts(
-    details: &mut ghostscope_ui::events::ScriptCompilationDetails,
-) {
-    let mut success_count = 0;
-    let mut failed_count = 0;
-
-    for result in &details.results {
-        match result.status {
-            ghostscope_ui::events::ExecutionStatus::Success => success_count += 1,
-            ghostscope_ui::events::ExecutionStatus::Failed(_) => failed_count += 1,
-            ghostscope_ui::events::ExecutionStatus::Skipped(_) => {}
-        }
-    }
-
-    details.success_count = success_count;
-    details.failed_count = failed_count;
-    details.total_count = success_count + failed_count;
-}
-
 async fn restore_loaded_traces_as_disabled(
     session: &mut GhostSession,
     details: &mut ghostscope_ui::events::ScriptCompilationDetails,
 ) {
-    let registered_trace_ids: Vec<u32> = details
-        .trace_ids
-        .iter()
-        .copied()
-        .filter(|trace_id| {
-            session
-                .trace_manager
-                .get_trace_snapshot(*trace_id)
-                .is_some()
-        })
-        .collect();
-    let mut registered_trace_ids = registered_trace_ids.into_iter();
-    let mut retained_trace_ids = Vec::new();
-    let mut changed = false;
-
-    for result_index in 0..details.results.len() {
-        if !matches!(
-            details.results[result_index].status,
-            ghostscope_ui::events::ExecutionStatus::Success
-        ) {
-            continue;
-        }
-
-        let Some(trace_id) = registered_trace_ids.next() else {
-            details.results[result_index].status = ghostscope_ui::events::ExecutionStatus::Failed(
-                "Loaded trace was not registered; cannot restore disabled state".to_string(),
-            );
-            changed = true;
+    use ghostscope_ui::events::ExecutionStatus;
+    for result in &mut details.results {
+        let ExecutionStatus::Success { trace_id } = result.status else {
             continue;
         };
-
-        match session.trace_manager.disable_trace(trace_id).await {
-            Ok(()) => {
-                info!("Loaded trace {} as disabled", trace_id);
-                retained_trace_ids.push(trace_id);
-            }
+        match session.trace_manager.disable_trace(trace_id.get()).await {
+            Ok(()) => info!("Loaded trace {} as disabled", trace_id),
             Err(err) => {
-                let error = format!(
-                    "Failed to restore disabled trace #{trace_id}; trace remains active: {err:#}"
-                );
+                let error = format!("Failed to restore disabled trace #{trace_id}. The trace may still be active. {err:#}");
                 warn!("{}", error);
-                details.results[result_index].status =
-                    ghostscope_ui::events::ExecutionStatus::Failed(error);
-                changed = true;
+                result.status = ExecutionStatus::Failed(error);
             }
         }
-    }
-
-    details.trace_ids = retained_trace_ids;
-    if changed {
-        recalculate_script_compilation_counts(details);
     }
 }
 

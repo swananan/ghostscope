@@ -8,20 +8,18 @@ fn test_trace_results_success_color() {
     let emoji_config = EmojiConfig::new(true);
 
     let compilation_details = ScriptCompilationDetails {
-        total_count: 1,
-        success_count: 1,
-        failed_count: 0,
         results: vec![ScriptExecutionResult {
             target_name: "test.c:10".to_string(),
             binary_path: "/path/to/binary".to_string(),
             pc_address: 0x1000,
-            status: ExecutionStatus::Success,
+            status: ExecutionStatus::Success {
+                trace_id: ghostscope_protocol::TraceId::new(0).unwrap(),
+            },
             source_file: None,
             source_line: None,
             is_inline: None,
             value_diagnostics: Vec::new(),
         }],
-        trace_ids: vec![0],
         warnings: Vec::new(),
     };
 
@@ -53,20 +51,18 @@ fn test_trace_results_success_color() {
 #[test]
 fn module_load_warnings_are_visible_without_changing_trace_counts() {
     let compilation_details = ScriptCompilationDetails {
-        total_count: 1,
-        success_count: 1,
-        failed_count: 0,
         results: vec![ScriptExecutionResult {
             target_name: "healthy_function".to_string(),
             binary_path: "/path/to/binary".to_string(),
             pc_address: 0x1000,
-            status: ExecutionStatus::Success,
+            status: ExecutionStatus::Success {
+                trace_id: ghostscope_protocol::TraceId::new(7).unwrap(),
+            },
             source_file: None,
             source_line: None,
             is_inline: None,
             value_diagnostics: Vec::new(),
         }],
-        trace_ids: vec![7],
         warnings: vec![concat!(
             "Warning: 1 module(s) failed to load; probes in these modules are unavailable:\n",
             "  Module /tmp/libbad.so failed to load: invalid DWARF"
@@ -92,9 +88,6 @@ fn test_trace_results_failed_color() {
     let emoji_config = EmojiConfig::new(true);
 
     let compilation_details = ScriptCompilationDetails {
-        total_count: 1,
-        success_count: 0,
-        failed_count: 1,
         results: vec![ScriptExecutionResult {
             target_name: "test.c:10".to_string(),
             binary_path: "/path/to/binary".to_string(),
@@ -105,7 +98,6 @@ fn test_trace_results_failed_color() {
             is_inline: None,
             value_diagnostics: Vec::new(),
         }],
-        trace_ids: vec![],
         warnings: Vec::new(),
     };
 
@@ -140,15 +132,14 @@ fn test_trace_results_mixed_colors() {
     let emoji_config = EmojiConfig::new(true);
 
     let compilation_details = ScriptCompilationDetails {
-        total_count: 3,
-        success_count: 2,
-        failed_count: 1,
         results: vec![
             ScriptExecutionResult {
                 target_name: "test.c:10".to_string(),
                 binary_path: "/path/to/binary".to_string(),
                 pc_address: 0x1000,
-                status: ExecutionStatus::Success,
+                status: ExecutionStatus::Success {
+                    trace_id: ghostscope_protocol::TraceId::new(0).unwrap(),
+                },
                 source_file: None,
                 source_line: None,
                 is_inline: None,
@@ -158,7 +149,9 @@ fn test_trace_results_mixed_colors() {
                 target_name: "test.c:20".to_string(),
                 binary_path: "/path/to/binary".to_string(),
                 pc_address: 0x2000,
-                status: ExecutionStatus::Success,
+                status: ExecutionStatus::Success {
+                    trace_id: ghostscope_protocol::TraceId::new(1).unwrap(),
+                },
                 source_file: None,
                 source_line: None,
                 is_inline: None,
@@ -175,7 +168,6 @@ fn test_trace_results_mixed_colors() {
                 value_diagnostics: Vec::new(),
             },
         ],
-        trace_ids: vec![0, 1],
         warnings: Vec::new(),
     };
 
@@ -208,9 +200,6 @@ fn test_trace_results_preserve_multiline_failure_diagnostics() {
         "  rejected at: layout-validation",
     );
     let compilation_details = ScriptCompilationDetails {
-        total_count: 1,
-        success_count: 0,
-        failed_count: 1,
         results: vec![ScriptExecutionResult {
             target_name: "observe_value".to_string(),
             binary_path: "/path/to/binary".to_string(),
@@ -221,7 +210,6 @@ fn test_trace_results_preserve_multiline_failure_diagnostics() {
             is_inline: None,
             value_diagnostics: Vec::new(),
         }],
-        trace_ids: vec![],
         warnings: Vec::new(),
     };
 
@@ -246,15 +234,13 @@ fn display_limits_remain_successful_and_are_visible_in_trace_details() {
         detail: "missing pointer and length".to_string(),
     };
     let details = ScriptCompilationDetails {
-        trace_ids: vec![3],
-        total_count: 1,
-        success_count: 1,
-        failed_count: 0,
         results: vec![ScriptExecutionResult {
             target_name: "handle_request".to_string(),
             binary_path: "/app".to_string(),
             pc_address: 0x1234,
-            status: ExecutionStatus::Success,
+            status: ExecutionStatus::Success {
+                trace_id: ghostscope_protocol::TraceId::new(3).unwrap(),
+            },
             source_file: None,
             source_line: None,
             is_inline: None,
@@ -308,4 +294,41 @@ fn display_limits_remain_successful_and_are_visible_in_trace_details() {
         assert!(output.contains("missing pointer and length"));
         assert!(output.contains("docs/value-diagnostics.md#layout-unsupported"));
     }
+}
+
+#[test]
+fn failed_attachment_does_not_shift_trace_ids() {
+    let target = |name: &str, status| ScriptExecutionResult {
+        target_name: name.into(),
+        binary_path: name.into(),
+        pc_address: 0x200,
+        status,
+        source_file: None,
+        source_line: None,
+        is_inline: None,
+        value_diagnostics: vec![],
+    };
+    let details = ScriptCompilationDetails {
+        results: vec![
+            target("first", ExecutionStatus::Failed("attach failed".into())),
+            target(
+                "second",
+                ExecutionStatus::Success {
+                    trace_id: ghostscope_protocol::TraceId::new(8).unwrap(),
+                },
+            ),
+        ],
+        warnings: vec![],
+    };
+    assert_eq!(details.counts(), (1, 1));
+    let rendered =
+        ScriptEditor::format_compilation_results(&details, None, &EmojiConfig::default());
+    assert!(
+        rendered.contains("first (0x200): attach failed"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("second (0x200) → trace_id: 8"),
+        "{rendered}"
+    );
 }

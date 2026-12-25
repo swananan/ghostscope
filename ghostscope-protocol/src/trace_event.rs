@@ -2,6 +2,31 @@ use crate::TypeKind;
 use serde::{Deserialize, Serialize};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
+/// An assigned trace ID always has a representable successor. The final u32
+/// is reserved for the exhausted allocator cursor, as in the bundle format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TraceId(u32);
+
+impl TraceId {
+    pub fn new(id: u32) -> Option<Self> {
+        id.checked_add(1).map(|_| Self(id))
+    }
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
+
+    pub fn next_cursor(self) -> u32 {
+        self.0 + 1
+    }
+}
+
+impl std::fmt::Display for TraceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Each trace event contains multiple instructions followed by EndInstruction
 #[repr(C, packed)]
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
