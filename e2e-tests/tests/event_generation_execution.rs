@@ -108,8 +108,40 @@ async fn run_backend(
     let mut loader = GhostScopeLoader::new(&config.ebpf_bytecode)?;
     anyhow::ensure!(!loader.is_uprobe_attached());
     anyhow::ensure!(loader.reattach_uprobe().is_err());
+    if matches!(backend, EventMapType::PerfEventArray) {
+        loader.set_perf_page_count(3);
+        let error = loader
+            .attach_uprobe(binary_path_str, function_name, Some(offset), None)
+            .unwrap_err();
+        anyhow::ensure!(error.to_string().contains("power of two"));
+    }
     loader.set_perf_page_count(64);
     loader.set_trace_context(config.trace_context.clone());
+    // Fail after the verifier and event setup, then retry on the same loader.
+    let missing = binary_path.join("missing");
+    let error = loader
+        .attach_uprobe_with_program_name(
+            missing.to_str().unwrap(),
+            function_name,
+            Some(offset),
+            Some(target.host_pid() as i32),
+            Some(&config.ebpf_function_name),
+        )
+        .unwrap_err();
+    anyhow::ensure!(matches!(error, ghostscope_loader::LoaderError::Program(_)));
+    anyhow::ensure!(!loader.is_uprobe_attached());
+    anyhow::ensure!(loader.get_attachment_info().is_none());
+    anyhow::ensure!(loader.reattach_uprobe().is_err());
+    let error = loader
+        .attach_uprobe_with_program_name(
+            binary_path_str,
+            function_name,
+            Some(offset),
+            None,
+            Some("other_program"),
+        )
+        .unwrap_err();
+    anyhow::ensure!(error.to_string().contains("already loaded program"));
     loader.attach_uprobe_with_program_name(
         binary_path_str,
         function_name,
