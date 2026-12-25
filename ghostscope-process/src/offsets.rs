@@ -550,9 +550,8 @@ impl ProcessManager {
             if should_skip_mapped_module_path(path) {
                 continue;
             }
-            let path_trim = normalize_mapped_module_path(path);
             module_summaries
-                .entry(path_trim.to_string())
+                .entry(path.to_string())
                 .or_default()
                 .observe(entry);
         }
@@ -658,13 +657,13 @@ impl ProcessManager {
             }
             return Ok(None);
         };
-        let Some(mapped_path) = containing.path().map(normalize_mapped_module_path) else {
+        let Some(mapped_path) = containing.path() else {
             return Ok(None);
         };
         let selected_identity = ModuleMapIdentityKey::from_entry(containing);
         let mut summaries = ModulePathSummaries::default();
         for entry in &maps {
-            if entry.path().map(normalize_mapped_module_path) == Some(mapped_path)
+            if entry.path() == Some(mapped_path)
                 && ModuleMapIdentityKey::from_entry(entry) == selected_identity
             {
                 summaries.observe(entry);
@@ -755,7 +754,6 @@ impl ProcessManager {
         pid: u32,
         module_path: &str,
     ) -> Result<CachedEntry> {
-        let module_path = normalize_mapped_module_path(module_path);
         let mut candidates: Vec<(u64, u64)> = Vec::new();
         let mut executable_candidates = Vec::new();
         let mut maps = Vec::new();
@@ -1104,7 +1102,19 @@ fn accessible_module_path_for_pid(
     mapped_path: &str,
     summaries: &ModulePathSummaries,
 ) -> Option<(String, ModuleMapSummary)> {
-    let mapped_path = normalize_mapped_module_path(mapped_path).replace("/./", "/");
+    // A literal filename can end in the kernel's deletion marker. Prefer
+    // the exact path only when it matches the identity recorded in maps.
+    let normalized = normalize_mapped_module_path(mapped_path);
+    if normalized != mapped_path {
+        for path in
+            std::iter::once(mapped_path.to_owned()).chain(proc_root_module_path(pid, mapped_path))
+        {
+            if let Ok(summary) = summaries.summary_for_regular_path(&path) {
+                return Some((path, summary));
+            }
+        }
+    }
+    let mapped_path = normalized.replace("/./", "/");
     if let Ok(summary) = summaries.summary_for_regular_path(&mapped_path) {
         return Some((mapped_path.clone(), summary));
     }
@@ -1147,7 +1157,9 @@ fn runtime_module_matches_map(
         && mapped.start >= entry.base
         && mapped.start < entry.base.saturating_add(entry.size)
         && (identity == *opened
-            || (identity.inode == opened.inode && mapped.normalized_path() == Some(mapped_path)))
+            || (identity.inode == opened.inode
+                && (mapped.path() == Some(mapped_path)
+                    || mapped.normalized_path() == Some(mapped_path))))
 }
 
 fn is_same_executable_as_current(pid: u32) -> bool {

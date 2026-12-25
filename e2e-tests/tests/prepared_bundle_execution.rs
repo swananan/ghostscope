@@ -1237,6 +1237,31 @@ fn test_cpp_standard_library_prepared_without_debug_info() -> Result<()> {
 }
 
 #[test]
+fn test_prepared_bundle_literal_deleted_marker_in_target_name() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let mut fixture = Fixture::new(false)?;
+    let script = SCRIPT.replace("$pid, $tid;", "$pid, $tid; bt full;");
+    let can_run =
+        ghostscope_loader::KernelCapabilities::detect_for_startup(false)?.supports_uprobe_multi;
+    for name in ["target (deleted) test", "target (deleted)"] {
+        let renamed = fixture.directory.path().join(name);
+        fs::rename(&fixture.binary, &renamed)?;
+        fixture.binary = renamed;
+        let bundle = fixture.directory.path().join(format!("{name}.gsb"));
+        successful(fixture.prepare(&script, &bundle)?)?;
+        if can_run {
+            let target = ChildGuard(Command::new(&fixture.binary).arg("42").spawn()?);
+            // capture waits for the correct global value from both target threads.
+            capture(&fixture, target.0.id(), Some(&bundle))?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn test_prepared_bundle_unprivileged_roundtrip_without_debug_info() -> Result<()> {
     common::init();
     if !host_topology()? {
