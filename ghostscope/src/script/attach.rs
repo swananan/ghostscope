@@ -1,7 +1,7 @@
 use crate::core::GhostSession;
 use anyhow::{Context, Result};
 use ghostscope_loader::GhostScopeLoader;
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 use super::runtime_maps::{apply_cached_offsets_for_session_pid, apply_pid_alias_for_session};
 
@@ -301,58 +301,40 @@ pub(super) async fn register_attached_trace(
     script: &str,
     config: &ghostscope_compiler::UProbeConfig,
     loader: GhostScopeLoader,
-) -> bool {
+) -> Result<ghostscope_protocol::TraceId> {
     let target_display = target_display(config);
-    if let Err(error) =
-        session
-            .trace_manager
-            .add_trace_with_id(crate::trace::manager::AddTraceParams {
-                trace_id: config.assigned_trace_id,
-                target: target_display.clone(),
-                script_content: script.to_string(),
-                pc: config.function_address,
-                binary_path: config.binary_path.clone(),
-                target_display: target_display.clone(),
-                pid_context: crate::trace::instance::TracePidContext {
-                    attach_pid: session.attach_pid(),
-                    host_pid: session.host_pid(),
-                    proc_pid: session.proc_pid(),
-                },
-                loader: Some(loader),
-                supports_backtrace_runtime_updates: config.backtrace.is_some(),
-                ebpf_function_name: format!(
-                    "gs_{}_{}_{}",
-                    session.host_pid().unwrap_or(0),
-                    target_display,
-                    config.assigned_trace_id
-                ),
-                address_global_index: config.resolved_address_index,
-                value_diagnostics: config.trace_context.resolved_value_diagnostics(),
-            })
-    {
-        warn!("Failed to register trace: {error}");
-        return false;
-    }
+    let trace_id = session
+        .trace_manager
+        .register_attached(crate::trace::manager::AddTraceParams {
+            trace_id: config.assigned_trace_id,
+            target: target_display.clone(),
+            script_content: script.to_string(),
+            pc: config.function_address,
+            binary_path: config.binary_path.clone(),
+            target_display: target_display.clone(),
+            pid_context: crate::trace::instance::TracePidContext {
+                attach_pid: session.attach_pid(),
+                host_pid: session.host_pid(),
+                proc_pid: session.proc_pid(),
+            },
+            loader: Some(loader),
+            supports_backtrace_runtime_updates: config.backtrace.is_some(),
+            ebpf_function_name: format!(
+                "gs_{}_{}_{}",
+                session.host_pid().unwrap_or(0),
+                target_display,
+                config.assigned_trace_id
+            ),
+            address_global_index: config.resolved_address_index,
+            value_diagnostics: config.trace_context.resolved_value_diagnostics(),
+        })
+        .await
+        .with_context(|| format!("Failed to register trace {}", config.assigned_trace_id))?;
 
     if let Some(backtrace) = &config.backtrace {
         let (_, ranges) = backtrace.rows.as_slices();
         session.record_backtrace_compiled_module_cookies(ranges.iter().map(|(cookie, _)| *cookie));
     }
-    if let Err(e) = session
-        .trace_manager
-        .enable_trace(config.assigned_trace_id.get())
-        .await
-    {
-        warn!(
-            "Failed to enable trace_id {}: {}",
-            config.assigned_trace_id, e
-        );
-        false
-    } else {
-        info!(
-            "✓ Registered and enabled trace_id {} with trace manager",
-            config.assigned_trace_id
-        );
-        true
-    }
+    info!("Registered and enabled trace {trace_id}");
+    Ok(trace_id)
 }

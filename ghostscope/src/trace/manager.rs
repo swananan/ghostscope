@@ -147,8 +147,19 @@ impl TraceManager {
         TRACE_EVENT_CHANNEL_CAPACITY
     }
 
-    /// Add a new trace instance with a pre-allocated trace ID
-    pub fn add_trace_with_id(&mut self, params: AddTraceParams) -> Result<()> {
+    pub async fn register_attached(&mut self, params: AddTraceParams) -> Result<TraceId> {
+        let id = params.trace_id;
+        self.add_trace_with_id(params)?;
+        if let Err(error) = self.enable_trace(id.get()).await {
+            // The actor may already have exited. Dropping its last sender also
+            // shuts down a live actor. Never recycle a possibly observed ID.
+            self.remove_registration(id.get())?;
+            return Err(error.context(format!("Failed to enable trace {id}")));
+        }
+        Ok(id)
+    }
+
+    fn add_trace_with_id(&mut self, params: AddTraceParams) -> Result<()> {
         let trace_id = params.trace_id.get();
         let std::collections::hash_map::Entry::Vacant(slot) = self.traces.entry(trace_id) else {
             anyhow::bail!("trace ID {trace_id} is already registered");
@@ -212,6 +223,10 @@ impl TraceManager {
             trace.delete().await?;
         }
 
+        self.remove_registration(trace_id)
+    }
+
+    fn remove_registration(&mut self, trace_id: u32) -> Result<()> {
         if let Some(trace) = self.traces.remove(&trace_id) {
             // Remove from target mapping using the correct unique target key
             let unique_target = format!("{}#{}", trace.target, trace_id);
@@ -710,13 +725,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn duplicate_registration_preserves_the_original_trace() {
+    #[tokio::test]
+    async fn failed_enable_removes_the_registration_without_reusing_its_id() {
+        let mut manager = TraceManager::new();
+        // No actor is available to acknowledge enable.
+        assert!(manager.register_attached(test_params(7)).await.is_err());
+        assert!(manager.get_trace_snapshot(7).is_none());
+        assert!(manager.target_to_trace_id.is_empty());
+        assert!(manager.trace_created_times.is_empty());
+        assert!(manager.minimum_event_generations.is_empty());
+        assert_eq!(manager.get_next_trace_id(), 8);
+    }
+
+    #[tokio::test]
+    async fn duplicate_registration_preserves_the_original_trace() {
         let mut manager = TraceManager::new();
         add_test_trace(&mut manager, 7);
         let mut duplicate = test_params(7);
         duplicate.target = "replacement".into();
-        assert!(manager.add_trace_with_id(duplicate).is_err());
+        assert!(manager.register_attached(duplicate).await.is_err());
         assert_eq!(manager.traces[&7].target, "target-7");
         assert!(manager.traces[&7].is_enabled);
         assert_eq!(manager.get_next_trace_id(), 8);

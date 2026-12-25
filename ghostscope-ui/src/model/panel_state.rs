@@ -477,19 +477,17 @@ impl BatchLoadingState {
         self.completed_count += 1;
 
         let requested_enabled = self.requested_enabled.pop_front().unwrap_or(true);
-        self.success_count += details.success_count;
-        self.failed_count += details.failed_count;
         for warning in &details.warnings {
             if !self.warnings.contains(warning) {
                 self.warnings.push(warning.clone());
             }
         }
 
-        let mut trace_ids = details.trace_ids.iter().copied();
         for result in &details.results {
             match &result.status {
-                crate::events::ExecutionStatus::Success => {
-                    let trace_id = trace_ids.next();
+                crate::events::ExecutionStatus::Success { trace_id } => {
+                    self.success_count += 1;
+                    let trace_id = Some(trace_id.get());
                     let status = if requested_enabled {
                         crate::events::LoadStatus::Created
                     } else {
@@ -506,6 +504,7 @@ impl BatchLoadingState {
                     });
                 }
                 crate::events::ExecutionStatus::Failed(error) => {
+                    self.failed_count += 1;
                     self.details.push(crate::events::TraceLoadDetail {
                         target: result.target_name.clone(),
                         trace_id: None,
@@ -1414,27 +1413,24 @@ mod tests {
 
     fn successful_compilation(trace_id: u32, target: &str) -> ScriptCompilationDetails {
         ScriptCompilationDetails {
-            trace_ids: vec![trace_id],
             results: vec![ScriptExecutionResult {
                 pc_address: 0x1234,
                 target_name: target.to_string(),
                 binary_path: "/tmp/app".to_string(),
-                status: ExecutionStatus::Success,
+                status: ExecutionStatus::Success {
+                    trace_id: ghostscope_protocol::TraceId::new(trace_id).unwrap(),
+                },
                 source_file: None,
                 source_line: None,
                 is_inline: None,
                 value_diagnostics: Vec::new(),
             }],
-            total_count: 1,
-            success_count: 1,
-            failed_count: 0,
             warnings: Vec::new(),
         }
     }
 
     fn failed_compilation(target: &str, error: &str) -> ScriptCompilationDetails {
         ScriptCompilationDetails {
-            trace_ids: vec![],
             results: vec![ScriptExecutionResult {
                 pc_address: 0x1234,
                 target_name: target.to_string(),
@@ -1445,9 +1441,6 @@ mod tests {
                 is_inline: None,
                 value_diagnostics: Vec::new(),
             }],
-            total_count: 1,
-            success_count: 0,
-            failed_count: 1,
             warnings: Vec::new(),
         }
     }

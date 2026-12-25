@@ -121,7 +121,6 @@ pub(crate) async fn load_compiled_script_for_cli(
 
     log_uprobe_configs(&uprobe_configs, false);
 
-    let mut attached_count = 0;
     for config in &uprobe_configs {
         let attach_target = attach_targets
             .map(|targets| {
@@ -150,9 +149,7 @@ pub(crate) async fn load_compiled_script_for_cli(
                     "✓ Successfully attached uprobe for trace_id {}",
                     config.assigned_trace_id
                 );
-                if register_attached_trace(session, script, config, loader).await {
-                    attached_count += 1;
-                }
+                register_attached_trace(session, script, config, loader).await?;
             }
             Err(e) => {
                 error!(
@@ -168,16 +165,8 @@ pub(crate) async fn load_compiled_script_for_cli(
         }
     }
 
-    if attached_count > 0 {
-        info!(
-            "✓ Successfully attached {} of {} uprobes",
-            attached_count,
-            uprobe_configs.len()
-        );
-        Ok(())
-    } else {
-        Err(anyhow::anyhow!("No uprobes were successfully attached"))
-    }
+    info!("Successfully attached {} uprobes", uprobe_configs.len());
+    Ok(())
 }
 
 fn handle_empty_cli_configs(session: &GhostSession, failed_targets: &[FailedTarget]) -> Result<()> {

@@ -1473,7 +1473,7 @@ impl App {
                 self.clear_waiting_state();
 
                 // Check if compilation actually succeeded
-                if details.success_count > 0 || details.failed_count > 0 {
+                if details.counts() != (0, 0) {
                     // Get script content from the current cache for better display
                     let script_content = self
                         .state
@@ -1597,11 +1597,12 @@ impl App {
         match status {
             RuntimeStatus::ScriptCompilationCompleted { details } => {
                 // Check if compilation actually succeeded
-                if details.success_count == 0 && details.failed_count > 0 {
+                let (success, failed) = details.counts();
+                if success == 0 && failed > 0 {
                     crate::action::ResponseType::Error
                 } else if !details.warnings.is_empty() {
                     crate::action::ResponseType::Warning
-                } else if details.success_count > 0 {
+                } else if success > 0 {
                     crate::action::ResponseType::Success
                 } else {
                     crate::action::ResponseType::Error
