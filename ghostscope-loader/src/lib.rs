@@ -429,8 +429,50 @@ struct EventOutput {
 /// Detaching removes only the link. Queued events and the reattach target survive.
 struct UprobeAttachment {
     params: UprobeAttachmentParams,
-    output: EventOutput,
     link: Option<UProbeLinkId>,
+}
+
+enum UprobeState {
+    New,
+    // Output setup takes ownership of maps, so a failed setup needs a new loader.
+    OutputFailed,
+    Ready {
+        program_name: String,
+        output: Box<EventOutput>,
+        // Only a successful link creation establishes a reattachment target.
+        attachment: Option<UprobeAttachment>,
+    },
+}
+
+impl UprobeState {
+    fn attachment(&self) -> Option<&UprobeAttachment> {
+        match self {
+            Self::Ready { attachment, .. } => attachment.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn attachment_mut(&mut self) -> Option<(&str, &mut UprobeAttachment)> {
+        match self {
+            Self::Ready {
+                program_name,
+                attachment: Some(target),
+                ..
+            } => Some((program_name, target)),
+            _ => None,
+        }
+    }
+
+    fn output(&self) -> Option<&EventOutput> {
+        match self {
+            Self::Ready {
+                output,
+                attachment: Some(_),
+                ..
+            } => Some(output),
+            _ => None,
+        }
+    }
 }
 
 fn loaded_uprobe<'a>(bpf: &'a mut Ebpf, name: &str) -> Result<&'a mut UProbe> {
@@ -450,7 +492,7 @@ fn loaded_uprobe<'a>(bpf: &'a mut Ebpf, name: &str) -> Result<&'a mut UProbe> {
 pub struct GhostScopeLoader {
     /// Loaded eBPF program
     bpf: Ebpf,
-    attachment: Option<UprobeAttachment>,
+    uprobe: UprobeState,
     /// ProgramArray holding bt tail-call targets.
     bt_prog_array: Option<ProgramArray<MapData>>,
     /// String table and metadata for parsing trace events
@@ -472,13 +514,13 @@ impl std::fmt::Debug for GhostScopeLoader {
             .field(
                 "event_loss_counters",
                 &self
-                    .attachment
-                    .as_ref()
-                    .is_some_and(|a| a.output.loss_counters.is_some()),
+                    .uprobe
+                    .output()
+                    .is_some_and(|output| output.loss_counters.is_some()),
             )
             .field("bt_prog_array", &self.bt_prog_array.is_some())
             .field("uprobe_attached", &self.is_uprobe_attached())
-            .field("attachment_params", &self.attachment.is_some())
+            .field("attachment_params", &self.uprobe.attachment().is_some())
             .field(
                 "backtrace_unwind_row_count",
                 &self.backtrace_unwind_row_count,
@@ -659,7 +701,7 @@ impl GhostScopeLoader {
                 info!("Successfully loaded eBPF program");
                 let mut loader = Self {
                     bpf,
-                    attachment: None,
+                    uprobe: UprobeState::New,
                     bt_prog_array: None,
                     trace_context: None,
                     perf_page_count: None,
@@ -767,7 +809,9 @@ impl GhostScopeLoader {
         Ok(())
     }
 
-    /// Attach to a uprobe with a specific eBPF program name
+    /// Attach to a uprobe with a specific eBPF program name.
+    /// After a target attachment error, retry with the same program and new
+    /// target parameters. Event output initialization errors require a new loader.
     pub fn attach_uprobe_with_program_name(
         &mut self,
         target_binary: &str,
@@ -776,10 +820,28 @@ impl GhostScopeLoader {
         pid: Option<i32>,
         program_name: Option<&str>,
     ) -> Result<()> {
-        if self.attachment.is_some() {
+        if matches!(self.uprobe, UprobeState::New) {
+            self.prepare_uprobe(program_name)?;
+        }
+        let UprobeState::Ready {
+            program_name: loaded_name,
+            attachment,
+            ..
+        } = &mut self.uprobe
+        else {
+            return Err(LoaderError::Generic(
+                "Event output initialization failed. Create a new loader.".into(),
+            ));
+        };
+        if attachment.is_some() {
             return Err(LoaderError::Generic(
                 "Uprobe already initialized. Use reattach_uprobe to enable it again.".into(),
             ));
+        }
+        if program_name.is_some_and(|name| name != loaded_name) {
+            return Err(LoaderError::Generic(format!(
+                "Retry attachment with the already loaded program '{loaded_name}'"
+            )));
         }
         info!("attach_uprobe called with offset: {:?}", offset);
         if let Some(offset) = offset {
@@ -794,6 +856,81 @@ impl GhostScopeLoader {
             );
         }
 
+        let program = loaded_uprobe(&mut self.bpf, loaded_name)?;
+        // Attach the uprobe using Aya API via a compatibility helper
+        // so argument ordering stays explicit regardless of Aya version.
+        let attach_location = match offset {
+            Some(offset) => UProbeAttachLocation::AbsoluteOffset(offset),
+            None => UProbeAttachLocation::Function(function_name),
+        };
+        let attach_result = attach_location.attach(program, target_binary, pid);
+
+        match attach_result {
+            Ok(link) => {
+                if let Some(offset) = offset {
+                    info!(
+                        "Uprobe attached successfully to {} at offset 0x{:x}",
+                        target_binary, offset
+                    );
+                } else {
+                    info!(
+                        "Uprobe attached successfully to {}:{}",
+                        target_binary, function_name
+                    );
+                }
+
+                *attachment = Some(UprobeAttachment {
+                    params: UprobeAttachmentParams {
+                        target_binary: target_binary.to_string(),
+                        function_name: function_name.to_string(),
+                        offset,
+                        pid,
+                    },
+                    link: Some(link),
+                });
+                Ok(())
+            }
+            Err(e) => {
+                if let Some(offset) = offset {
+                    error!(
+                        "Failed to attach uprobe to {} at offset 0x{:x}: {}",
+                        target_binary, offset, e
+                    );
+                    error!("Detailed error: {:#?}", e);
+                } else {
+                    error!(
+                        "Failed to attach uprobe to {}:{}: {}",
+                        target_binary, function_name, e
+                    );
+                    error!("Detailed error: {:#?}", e);
+                }
+
+                // Try to provide more helpful error information
+                if let ProgramError::SyscallError(syscall_error) = &e {
+                    error!(
+                        "Syscall '{}' failed: {}",
+                        syscall_error.call, syscall_error.io_error
+                    );
+                    if let Some(13) = syscall_error.io_error.raw_os_error() {
+                        error!("Permission denied - make sure to run with sudo");
+                    }
+                }
+
+                Err(LoaderError::Program(e))
+            }
+        }
+    }
+
+    fn prepare_uprobe(&mut self, program_name: Option<&str>) -> Result<()> {
+        if self.bpf.map("events").is_some()
+            && self
+                .perf_page_count
+                .is_some_and(|pages| !pages.is_power_of_two())
+        {
+            return Err(LoaderError::Generic(
+                "Perf page count must be a power of two".into(),
+            ));
+        }
         // Collect all available program names first to avoid borrowing conflicts
         let available_programs: Vec<String> = self
             .bpf
@@ -913,73 +1050,16 @@ impl GhostScopeLoader {
             }
         }
 
-        // Finish all fallible output setup before enabling the probe.
-        let output = self.prepare_event_output()?;
-        let program = loaded_uprobe(&mut self.bpf, &program_name)?;
-        // Attach the uprobe using Aya API via a compatibility helper
-        // so argument ordering stays explicit regardless of Aya version.
-        let attach_location = match offset {
-            Some(offset) => UProbeAttachLocation::AbsoluteOffset(offset),
-            None => UProbeAttachLocation::Function(function_name),
+        // Map ownership cannot be recovered after a partial setup. Once ready,
+        // retain the output across target errors without loading the program twice.
+        self.uprobe = UprobeState::OutputFailed;
+        let output = Box::new(self.prepare_event_output()?);
+        self.uprobe = UprobeState::Ready {
+            program_name,
+            output,
+            attachment: None,
         };
-        let attach_result = attach_location.attach(program, target_binary, pid);
-
-        match attach_result {
-            Ok(link) => {
-                if let Some(offset) = offset {
-                    info!(
-                        "Uprobe attached successfully to {} at offset 0x{:x}",
-                        target_binary, offset
-                    );
-                } else {
-                    info!(
-                        "Uprobe attached successfully to {}:{}",
-                        target_binary, function_name
-                    );
-                }
-
-                self.attachment = Some(UprobeAttachment {
-                    params: UprobeAttachmentParams {
-                        target_binary: target_binary.to_string(),
-                        function_name: function_name.to_string(),
-                        offset,
-                        pid,
-                        program_name,
-                    },
-                    output,
-                    link: Some(link),
-                });
-                Ok(())
-            }
-            Err(e) => {
-                if let Some(offset) = offset {
-                    error!(
-                        "Failed to attach uprobe to {} at offset 0x{:x}: {}",
-                        target_binary, offset, e
-                    );
-                    error!("Detailed error: {:#?}", e);
-                } else {
-                    error!(
-                        "Failed to attach uprobe to {}:{}: {}",
-                        target_binary, function_name, e
-                    );
-                    error!("Detailed error: {:#?}", e);
-                }
-
-                // Try to provide more helpful error information
-                if let ProgramError::SyscallError(syscall_error) = &e {
-                    error!(
-                        "Syscall '{}' failed: {}",
-                        syscall_error.call, syscall_error.io_error
-                    );
-                    if let Some(13) = syscall_error.io_error.raw_os_error() {
-                        error!("Permission denied - make sure to run with sudo");
-                    }
-                }
-
-                Err(LoaderError::Program(e))
-            }
-        }
+        Ok(())
     }
 
     fn prepare_event_output(&mut self) -> Result<EventOutput> {
@@ -1109,10 +1189,10 @@ impl GhostScopeLoader {
 
     /// Disable tracing while retaining the event buffers and reattachment parameters.
     pub fn detach_uprobe(&mut self) -> Result<()> {
-        let Some(attachment) = self.attachment.as_mut() else {
+        let Some((name, attachment)) = self.uprobe.attachment_mut() else {
             return Ok(());
         };
-        let program = loaded_uprobe(&mut self.bpf, &attachment.params.program_name)?;
+        let program = loaded_uprobe(&mut self.bpf, name)?;
         if let Some(link) = attachment.link.take() {
             program.detach(link).map_err(LoaderError::Program)?;
             info!("Uprobe detached successfully");
@@ -1122,7 +1202,7 @@ impl GhostScopeLoader {
 
     /// Re-enable tracing with the original parameters and event buffers.
     pub fn reattach_uprobe(&mut self) -> Result<()> {
-        let attachment = self.attachment.as_mut().ok_or_else(|| {
+        let (name, attachment) = self.uprobe.attachment_mut().ok_or_else(|| {
             LoaderError::Generic(
                 "No attachment parameters stored. Call attach_uprobe first.".into(),
             )
@@ -1131,7 +1211,7 @@ impl GhostScopeLoader {
             return Ok(());
         }
         let params = &attachment.params;
-        let program = loaded_uprobe(&mut self.bpf, &params.program_name)?;
+        let program = loaded_uprobe(&mut self.bpf, name)?;
 
         // Attach the uprobe directly (don't load - it's already loaded)
         let attach_location = match params.offset {
@@ -1167,8 +1247,8 @@ impl GhostScopeLoader {
 
     /// Check if the uprobe is currently attached
     pub fn is_uprobe_attached(&self) -> bool {
-        self.attachment
-            .as_ref()
+        self.uprobe
+            .attachment()
             .is_some_and(|attachment| attachment.link.is_some())
     }
 
@@ -1179,13 +1259,13 @@ impl GhostScopeLoader {
         if let Err(err) = self.detach_uprobe() {
             warn!("Failed to detach uprobe during destroy: {err}");
         }
-        self.attachment = None;
+        self.uprobe = UprobeState::New;
         Ok(())
     }
 
     /// Get current attachment status information
     pub fn get_attachment_info(&self) -> Option<String> {
-        if let Some(attachment) = &self.attachment {
+        if let Some(attachment) = self.uprobe.attachment() {
             let params = &attachment.params;
             if let Some(offset) = params.offset {
                 Some(format!(
@@ -1230,13 +1310,20 @@ impl GhostScopeLoader {
             )
         })?;
 
-        let attachment = self.attachment.as_mut().ok_or_else(|| {
-            LoaderError::Generic("Event map not initialized. Call attach_uprobe first.".to_string())
-        })?;
+        let UprobeState::Ready {
+            output,
+            attachment: Some(_),
+            ..
+        } = &mut self.uprobe
+        else {
+            return Err(LoaderError::Generic(
+                "Event map not initialized. Call attach_uprobe first.".to_string(),
+            ));
+        };
 
         let mut events = Vec::with_capacity(MAX_EVENTS_PER_WAIT.min(128));
 
-        let EventOutput { map, parser, .. } = &mut attachment.output;
+        let EventOutput { map, parser, .. } = output.as_mut();
         match map {
             EventMap::RingBuf(event_map) => {
                 // The registration lives for the event map's lifetime. Keep its
@@ -1362,9 +1449,9 @@ impl GhostScopeLoader {
 
     pub fn read_event_loss_stats(&self) -> Result<Option<EventLossStats>> {
         let Some(counters) = self
-            .attachment
-            .as_ref()
-            .and_then(|a| a.output.loss_counters.as_ref())
+            .uprobe
+            .output()
+            .and_then(|output| output.loss_counters.as_ref())
         else {
             return Ok(None);
         };

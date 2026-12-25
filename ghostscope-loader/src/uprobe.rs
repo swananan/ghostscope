@@ -7,5 +7,4 @@ pub(crate) struct UprobeAttachmentParams {
     pub function_name: String,
     pub offset: Option<FileOffset>,
     pub pid: Option<i32>,
-    pub program_name: String,
 }
