@@ -1,4 +1,4 @@
-use crate::proc_maps::{is_filtered_module_prefix, normalize_mapped_module_path};
+use crate::proc_maps::is_filtered_module_prefix;
 use anyhow::Result;
 use memmap2::{Mmap, MmapOptions};
 use object::read::elf::{FileHeader, ProgramHeader};
@@ -91,8 +91,7 @@ pub struct ModuleProbe {
 
 impl ModuleProbe {
     pub fn open(module_path: &str) -> Result<Self> {
-        let normalized_path = normalize_cookie_path(module_path);
-        let (probe, _) = Self::open_with_file(&normalized_path)?;
+        let (probe, _) = Self::open_with_file(module_path)?;
         Ok(probe)
     }
 
@@ -173,7 +172,7 @@ impl ModuleProbe {
 pub fn cookie_for_path(module_path: &str) -> u64 {
     ModuleProbe::open(module_path)
         .map(|probe| probe.cookie())
-        .unwrap_or_else(|_| stable_hash(&normalize_cookie_path(module_path)))
+        .unwrap_or_else(|_| stable_hash(&module_path.replace("/./", "/")))
 }
 
 fn validate_module_path(path: &str) -> Result<fs::File> {
@@ -231,10 +230,6 @@ fn is_safe_proc_root_path(path: &str) -> bool {
         && !inner_path.starts_with("sys/")
 }
 
-fn normalize_cookie_path(module_path: &str) -> String {
-    normalize_mapped_module_path(module_path).replace("/./", "/")
-}
-
 fn stable_hash<T: Hash + ?Sized>(value: &T) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut hasher);
@@ -259,6 +254,23 @@ mod tests {
             FileOffset::in_segment(1, 0, 2, (u64::MAX, 2), u64::MAX),
             None
         );
+    }
+
+    #[test]
+    fn explicit_module_paths_keep_literal_deleted_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app"), b"other inode").unwrap();
+        for name in ["app (deleted) test", "app (deleted)"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, b"literal name").unwrap();
+            let path = path.to_str().unwrap();
+            let (verified, _) = ModuleProbe::open_with_file(path).unwrap();
+            assert_eq!(cookie_for_path(path), verified.cookie());
+            assert_eq!(
+                ModuleProbe::open(path).unwrap().metadata().ino(),
+                verified.metadata().ino()
+            );
+        }
     }
 
     #[test]

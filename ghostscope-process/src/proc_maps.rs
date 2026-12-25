@@ -86,7 +86,7 @@ impl ModuleIdentity {
         // Fallback path matching against /proc/<pid>/maps must normalize "/./";
         // otherwise equivalent paths can miss the same mapped module when
         // metadata is unavailable.
-        let normalized_path = normalize_mapped_module_path(&path_str).replace("/./", "/");
+        let normalized_path = path_str.replace("/./", "/");
         let (dev_major, dev_minor, inode) = fs::metadata(path)
             .map(|meta| {
                 let dev = meta.dev() as libc::dev_t;
@@ -119,10 +119,13 @@ impl ModuleIdentity {
             // overlayfs compatibility: the same mapped file can keep the same inode while
             // surfacing under a different device number across mount namespaces, so relax
             // the match to inode+path before giving up.
-            return entry.inode == ino && entry.normalized_path() == Some(self.normalized_path());
+            return entry.inode == ino
+                && (entry.path() == Some(self.normalized_path())
+                    || entry.normalized_path() == Some(self.normalized_path()));
         }
 
-        entry.normalized_path() == Some(self.normalized_path())
+        entry.path() == Some(self.normalized_path())
+            || entry.normalized_path() == Some(self.normalized_path())
     }
 }
 
@@ -201,11 +204,7 @@ where
 }
 
 pub fn normalize_mapped_module_path(path: &str) -> &str {
-    if let Some(idx) = path.find(" (deleted)") {
-        &path[..idx]
-    } else {
-        path
-    }
+    path.strip_suffix(" (deleted)").unwrap_or(path)
 }
 
 pub fn is_filtered_module_prefix(path: &str) -> bool {
@@ -213,7 +212,6 @@ pub fn is_filtered_module_prefix(path: &str) -> bool {
 }
 
 pub fn should_skip_mapped_module_path(path: &str) -> bool {
-    let path = normalize_mapped_module_path(path);
     path.starts_with('[')
         || is_filtered_module_prefix(path)
         || matches!(fs::metadata(path), Ok(meta) if !meta.file_type().is_file())
@@ -260,6 +258,14 @@ mod tests {
         assert_eq!(entry.dev_minor, 0x02);
         assert_eq!(entry.inode, 12345);
         assert_eq!(entry.normalized_path(), Some("/tmp/lib demo.so"));
+        assert_eq!(
+            normalize_mapped_module_path("app (deleted) test"),
+            "app (deleted) test"
+        );
+        assert_eq!(
+            normalize_mapped_module_path("app (deleted) (deleted)"),
+            "app (deleted)"
+        );
     }
 
     #[test]
