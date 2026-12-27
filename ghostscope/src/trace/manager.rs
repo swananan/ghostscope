@@ -12,7 +12,6 @@ use ghostscope_protocol::ParsedTraceEvent;
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -29,9 +28,6 @@ struct DeferredActorError {
 pub struct TraceManager {
     traces: HashMap<u32, TraceInstance>,
     next_trace_id: u32,
-    target_to_trace_id: HashMap<String, u32>, // Map target name to trace_id
-    // Track creation timestamps for duration calculation
-    trace_created_times: HashMap<u32, u64>,
     event_sender: mpsc::Sender<TraceActorEvent>,
     event_receiver: mpsc::Receiver<TraceActorEvent>,
     fatal_sender: mpsc::UnboundedSender<TraceActorFatal>,
@@ -123,8 +119,6 @@ impl TraceManager {
         Self {
             traces: HashMap::new(),
             next_trace_id: ghostscope_protocol::consts::DEFAULT_TRACE_ID as u32,
-            target_to_trace_id: HashMap::new(),
-            trace_created_times: HashMap::new(),
             event_sender,
             event_receiver,
             fatal_sender,
@@ -166,17 +160,7 @@ impl TraceManager {
         };
         self.next_trace_id = self.next_trace_id.max(params.trace_id.next_cursor());
 
-        // Record creation time
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        self.trace_created_times.insert(trace_id, now);
         self.minimum_event_generations.insert(trace_id, 0);
-
-        // Create unique target key by combining target with trace_id
-        // This allows multiple traces for the same target (e.g., same function/line)
-        let unique_target = format!("{}#{}", params.target, trace_id);
 
         let actor = params.loader.map(|loader| {
             spawn_trace_actor(
@@ -194,7 +178,7 @@ impl TraceManager {
 
         let trace_instance = TraceInstance::new(TraceInstanceArgs {
             trace_id,
-            target: params.target.clone(),
+            target: params.target,
             script_content: params.script_content,
             pc: params.pc,
             binary_path: params.binary_path,
@@ -207,12 +191,11 @@ impl TraceManager {
             value_diagnostics: params.value_diagnostics,
         });
 
-        slot.insert(trace_instance);
-        self.target_to_trace_id.insert(unique_target, trace_id);
+        let trace = slot.insert(trace_instance);
 
         debug!(
             "Added trace {} to manager with target '{}', next_trace_id updated to {}",
-            trace_id, params.target, self.next_trace_id
+            trace_id, trace.target, self.next_trace_id
         );
         Ok(())
     }
@@ -228,11 +211,6 @@ impl TraceManager {
 
     fn remove_registration(&mut self, trace_id: u32) -> Result<()> {
         if let Some(trace) = self.traces.remove(&trace_id) {
-            // Remove from target mapping using the correct unique target key
-            let unique_target = format!("{}#{}", trace.target, trace_id);
-            self.target_to_trace_id.remove(&unique_target);
-            // Remove creation time
-            self.trace_created_times.remove(&trace_id);
             self.pending_events
                 .retain(|event| event.trace_id != trace_id as u64);
             if self
@@ -731,8 +709,6 @@ mod tests {
         // No actor is available to acknowledge enable.
         assert!(manager.register_attached(test_params(7)).await.is_err());
         assert!(manager.get_trace_snapshot(7).is_none());
-        assert!(manager.target_to_trace_id.is_empty());
-        assert!(manager.trace_created_times.is_empty());
         assert!(manager.minimum_event_generations.is_empty());
         assert_eq!(manager.get_next_trace_id(), 8);
     }
