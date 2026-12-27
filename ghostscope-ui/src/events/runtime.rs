@@ -222,12 +222,12 @@ pub enum RuntimeStatus {
         trace_id: u32,
     },
     AllTracesEnabled {
-        count: usize,
-        error: Option<String>, // Error message if operation completely failed
+        count: usize,          // Traces in the requested state, including unchanged ones
+        error: Option<String>, // Present on partial or complete failure
     },
     AllTracesDisabled {
-        count: usize,
-        error: Option<String>, // Error message if operation completely failed
+        count: usize,          // Traces in the requested state, including unchanged ones
+        error: Option<String>, // Present on partial or complete failure
     },
     TraceEnableFailed {
         trace_id: u32,
