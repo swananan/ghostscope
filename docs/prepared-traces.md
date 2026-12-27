@@ -95,7 +95,9 @@ identity checks, including modules not mapped yet.
   on its own kernel. Runtime also requires `bpf_get_ns_current_pid_tgid`.
 - `bt` / `backtrace` uses saved CFI, including the tail-call step program for deep
   stacks. Function names, parameters, source locations, inline frames, and `full`
-  name variants are saved per module; `raw` still displays addresses. Include every
+  name variants are saved per module if any probe uses symbolized frames.
+  When every backtrace uses `raw`, preparation skips display tables and their
+  interval limit. It still saves CFI and reports module offsets and IPs. Include every
   module needed for unwinding with `--module`. An unprepared module has no saved
   CFI or symbols and can stop the unwind; runtime does not discover debug files.
   Existing compact-CFI limitations still apply. Sleepable bundles use the portable
@@ -153,13 +155,24 @@ compares ordinary scripts, verified analysis cache hits and prepared bundles
 with and without `bt full`. It reports P50/P95 time to readiness, peak RSS,
 preparation time, artifact size and the estimated break-even attach count.
 
-Preparation reports its compilation time; `run-bundle` reports time to attachment
-unless `--no-status` is set. Target hashing, ELF mapping discovery, kernel
-capability checks, and BPF verification/loading still occur at runtime. This is
-not a zero-cost attach path.
+`run-bundle --startup-timings` writes one line prefixed with `Bundle timings (us): `
+to stderr, even with `--no-status`. The JSON object reports microseconds spent
+reading and validating the bundle, checking module identities, detecting kernel
+capabilities, loading objects, populating CFI maps, loading tail and entry
+programs (including verification), and attaching uprobes. Probe times are summed.
+The total also includes session setup and process mapping work. It ends before
+the ready marker. Reprepare existing bundles to benefit from smaller generated
+backtrace programs.
 
 The `prepared_bundle_execution` e2e tests compare normal and prepared startup on
 a small C fixture with separate DWARF, verify reuse across PIDs and worker-thread
 coverage, and remove the debug file before running the bundle. Timing is reported
 without a brittle pass/fail threshold. Measure representative production binaries
 before extrapolating the speedup to large debug-info workloads.
+
+For a probe with one backtrace deeper than five frames, the prepared entry
+program recovers the first caller and hands the rest to a smaller tail-call
+program. This reduces verification work at attach time and may execute more
+tail calls per event. The requested depth still fits within 32 tail calls.
+Multiple backtraces in one probe keep the original layout because they share
+that budget.

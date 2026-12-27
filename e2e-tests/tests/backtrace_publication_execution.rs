@@ -109,5 +109,25 @@ async fn test_shared_cfi_initialization_and_runtime_append_do_not_overlap() -> a
     let stats = replacement.append_backtrace_unwind_rows_for_modules(&[(1, vec![row(1, 0)])])?;
     assert_eq!(stats.modules, 0);
     assert_eq!(stats.rows, 0);
+
+    // Start at a nonzero index, cross two batch boundaries, and finish with
+    // a short scalar tail. The next module is truncated at map capacity.
+    for (cookie, count, expected) in [(33, 2051, 2051), (34, 1024, 1021)] {
+        let module_rows: Vec<_> = (0..count).map(|index| row(cookie, index)).collect();
+        let range = replacement
+            .append_backtrace_unwind_rows_for_module(cookie, &module_rows)?
+            .expect("module published");
+        assert_eq!(range.row_start, allocated.len() as u32);
+        assert_eq!(range.row_end - range.row_start, expected);
+        assert_eq!(ranges.get(&cookie, 0)?, range);
+        for index in range.row_start..range.row_end {
+            assert!(allocated.insert(index));
+            assert_eq!(
+                rows.get(&index, 0)?,
+                row(cookie, u64::from(index - range.row_start))
+            );
+        }
+    }
+    assert_eq!(allocated.len(), rows.len() as usize);
     Ok(())
 }

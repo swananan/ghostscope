@@ -172,6 +172,8 @@ impl BacktraceProbe {
             ));
         }
         Ok(BacktraceConfig {
+            // Replay already has the display tables saved by the producer.
+            needs_symbol_preparation: false,
             rows: UnwindRows::new(rows, ranges)?,
             tail_call_program: self.tail_call_program.map(|step_program_name| {
                 ghostscope_compiler::ebpf::context::BacktraceTailCallProgram { step_program_name }
@@ -263,16 +265,22 @@ impl Bundle {
             bytes.len() as u64 <= MAX_BUNDLE_BYTES,
             "bundle exceeds 64 MiB limit"
         );
-        #[derive(Deserialize)]
-        struct Version {
-            format_version: u32,
-        }
-        let version: Version = serde_json::from_slice(&bytes).context("invalid trace bundle")?;
-        ensure!(
-            matches!(version.format_version, MIN_FORMAT_VERSION..=FORMAT_VERSION),
-            "unsupported bundle format version; prepare it again"
-        );
-        let mut bundle: Self = serde_json::from_slice(&bytes).context("invalid trace bundle")?;
+        // Avoid scanning all bytecode and display ranges twice on a normal load.
+        // An incompatible schema can fail before we decode its version field.
+        let mut bundle: Self = match serde_json::from_slice(&bytes) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                #[derive(Deserialize)]
+                struct Version {
+                    format_version: u32,
+                }
+                if let Ok(version) = serde_json::from_slice::<Version>(&bytes) {
+                    validate_format_version(version.format_version)?;
+                }
+                return Err(error).context("invalid trace bundle");
+            }
+        };
+        validate_format_version(bundle.format_version)?;
         if bundle.format_version < FORMAT_VERSION {
             for module in &mut bundle.modules {
                 ensure!(
@@ -314,10 +322,7 @@ impl Bundle {
     fn validate_structure(&self) -> Result<()> {
         self.ebpf.validate("trace bundle")?;
         self.value_adapter.validate("trace bundle")?;
-        ensure!(
-            matches!(self.format_version, MIN_FORMAT_VERSION..=FORMAT_VERSION),
-            "unsupported bundle format version; prepare it again"
-        );
+        validate_format_version(self.format_version)?;
         ensure!(!self.probes.is_empty(), "bundle contains no probes");
         ensure!(
             !self.modules.is_empty() && self.modules.len() <= MAX_MODULES,
@@ -545,6 +550,14 @@ impl Bundle {
     }
 }
 
+fn validate_format_version(version: u32) -> Result<()> {
+    ensure!(
+        matches!(version, MIN_FORMAT_VERSION..=FORMAT_VERSION),
+        "unsupported bundle format version; prepare it again"
+    );
+    Ok(())
+}
+
 fn validate_unwind_rows(rows: &[ghostscope_protocol::BacktraceUnwindRow], max: u32) -> Result<()> {
     ensure!(
         rows.len() <= max as usize,
@@ -736,6 +749,17 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("64 MiB"));
+        Ok(())
+    }
+
+    #[test]
+    fn incompatible_schema_reports_the_version_error() -> Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        file.write_all(br#"{"format_version":1,"old_field":[]}"#)?;
+        assert!(Bundle::read(file.path())
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported bundle format version"));
         Ok(())
     }
 

@@ -99,16 +99,19 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
         .await?;
     let mut options = config.get_compile_options(false, false, false, Some(target.clone()));
     options.runtime_pid_binding = true;
+    options.compact_backtrace = true;
     if !additional_paths.is_empty() {
         options.target_binary_path = None;
     }
     let compiled = crate::script::compile_script_for_cli(&script, &mut session, &options)?;
-    let has_backtrace = compiled
+    // A symbolized frame can belong to any prepared module, including callers.
+    let needs_symbols = compiled
         .uprobe_configs
         .iter()
-        .any(|probe| probe.backtrace.is_some());
+        .filter_map(|probe| probe.backtrace.as_ref())
+        .any(|bt| bt.needs_symbol_preparation);
     for module in &mut modules {
-        if has_backtrace {
+        if needs_symbols {
             let analyzer = session
                 .process_analyzer
                 .as_ref()
@@ -142,6 +145,8 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
 pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     let started = Instant::now();
     let mut bundle = Bundle::read(&args.bundle)?;
+    let read = started.elapsed();
+    let verify_started = Instant::now();
     let paths = bundle.resolve_module_paths(args.target.as_deref(), &args.module_paths)?;
     // Validate every module before starting sysmon or attaching any probe.
     let verified: Vec<_> = bundle
@@ -150,6 +155,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         .zip(&paths)
         .map(|(module, path)| module.open_verified(path))
         .collect::<Result<_>>()?;
+    let identity = verify_started.elapsed();
     let mut trace_args = Args::try_parse_from(["ghostscope"])?;
     trace_args.target = Some(paths[0].clone());
     trace_args.pid = args.pid;
@@ -188,6 +194,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     let compilation = bundle.into_compilation(&verified, args.pid)?;
 
     crate::util::ensure_privileges();
+    let caps_started = Instant::now();
     let caps = if user.ebpf_config.sleepable_uprobe {
         KernelCapabilities::detect_for_startup_with_sleepable_uprobe(
             user.ebpf_config.force_perf_event_array,
@@ -195,6 +202,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     } else {
         KernelCapabilities::detect_for_startup(user.ebpf_config.force_perf_event_array)?
     };
+    let capabilities = caps_started.elapsed();
     ensure!(caps.supports_uprobe_multi, "run-bundle requires process-scoped multi-uprobe support; no recompilation fallback is performed");
     ensure!(
         caps.supports_ns_current_pid_tgid_helper,
@@ -253,7 +261,7 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
             )
         })
         .collect();
-    crate::script::load_compiled_script_for_cli(
+    let timings = crate::script::load_compiled_script_for_cli(
         &script,
         compilation,
         &mut session,
@@ -268,10 +276,27 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
         );
         ensure_target_is_mapped(pid, verified[0].file())?;
     }
+    let elapsed = started.elapsed();
+    if args.startup_timings {
+        eprintln!(
+            "Bundle timings (us): {}",
+            serde_json::json!({
+                "read": read.as_micros(),
+                "identity": identity.as_micros(),
+                "capabilities": capabilities.as_micros(),
+                "object_load": timings.object_load.as_micros(),
+                "cfi": timings.cfi.as_micros(),
+                "tail_load": timings.tail_load.as_micros(),
+                "program_load": timings.program_load.as_micros(),
+                "attach": timings.attach.as_micros(),
+                "total": elapsed.as_micros(),
+            })
+        );
+    }
     if config.script_status {
         eprintln!(
             "Bundle attached in {:.1} ms (DWARF parsing and LLVM codegen skipped)",
-            started.elapsed().as_secs_f64() * 1000.0
+            elapsed.as_secs_f64() * 1000.0
         );
     }
     crate::cli::script_runtime::monitor_cli_session(session, &config).await

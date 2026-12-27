@@ -55,14 +55,8 @@ fn shared_cli_dir() -> Result<Arc<tempfile::TempDir>> {
 
 impl Fixture {
     fn new(perf: bool) -> Result<Self> {
-        let directory = tempfile::tempdir_in("/tmp")?;
-        // Root-run e2e deliberately prepares as nobody, without BPF capabilities.
-        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o777))?;
-        let source = directory.path().join("target.c");
-        let binary = directory.path().join("target");
-        let debug = directory.path().join("target.debug");
-        fs::write(
-            &source,
+        Self::from_source(
+            perf,
             r#"
 #include <pthread.h>
 #include <stdlib.h>
@@ -76,16 +70,32 @@ void *worker(void *arg) {
     for (;;) { bundle_probe(value); usleep(10000); }
     return 0;
 }
+__attribute__((noinline)) void deep_worker(int *value, int depth) {
+    if (depth) deep_worker(value, depth - 1);
+    else worker(value);
+    asm volatile("" ::: "memory");
+}
 int main(int argc, char **argv) {
     int value = argc > 1 ? atoi(argv[1]) : 42;
     int worker_value = value + 1;
     pthread_t thread;
     pthread_create(&thread, 0, worker, &worker_value);
-    worker(&value);
+    if (argc > 2) deep_worker(&value, atoi(argv[2]));
+    else worker(&value);
     return 0;
 }
 "#,
-        )?;
+        )
+    }
+
+    fn from_source(perf: bool, contents: &str) -> Result<Self> {
+        let directory = tempfile::tempdir_in("/tmp")?;
+        // Root-run e2e deliberately prepares as nobody, without BPF capabilities.
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o777))?;
+        let source = directory.path().join("target.c");
+        let binary = directory.path().join("target");
+        let debug = directory.path().join("target.debug");
+        fs::write(&source, contents)?;
         successful(
             Command::new("cc")
                 .args(["-g", "-O0", "-pthread", "-Wl,--build-id"])
@@ -1333,6 +1343,166 @@ fn test_prepared_bundle_unprivileged_roundtrip_without_debug_info() -> Result<()
         bundle_times.sort();
         // Direct stderr keeps benchmark evidence visible even without --nocapture.
         writeln!(std::io::stderr(), "prepared bundle perf={perf}: median of 3 normal ready={}ms, bundle ready={}ms (small split-DWARF C fixture)", normal_times[1].as_millis(), bundle_times[1].as_millis())?;
+    }
+    Ok(())
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn test_prepared_bundle_backtrace_stop_status_matches_script() -> Result<()> {
+    common::init();
+    if !host_topology()?
+        || !ghostscope_loader::KernelCapabilities::detect_for_startup(true)?.supports_uprobe_multi
+    {
+        return Ok(());
+    }
+    // Only the unwind metadata is synthetic. The first probe reports a caller
+    // on the stack (outside any module). The other two recover a real caller,
+    // whose CFI directs the next return-address read outside the stack.
+    let fixture = Fixture::from_source(
+        true,
+        r#"
+#include <unistd.h>
+volatile int value = 73;
+__attribute__((naked,noinline,nocf_check)) void unmapped_probe(void) {
+    asm(".cfi_val_offset 16, 0\n nop\n ret");
+}
+__attribute__((noinline)) void partial_probe(void) { asm volatile("nop"); }
+__attribute__((noinline)) void failed_probe(void) { asm volatile("nop"); }
+__attribute__((noinline)) void caller(void) {
+    asm volatile(".cfi_offset 16, -1073741824");
+    partial_probe();
+    failed_probe();
+}
+int main(void) {
+    for (;;) { unmapped_probe(); caller(); usleep(10000); }
+}
+"#,
+    )?;
+    let script = r#"
+trace unmapped_probe { bt raw; }
+trace partial_probe { print value; bt raw; }
+trace failed_probe { bt raw; }
+"#;
+    let dir = fixture.directory.path();
+    let bundle = dir.join("status.gsb");
+    let config =
+        fs::read_to_string(&fixture.config)?.replace("[ebpf]", "[ebpf]\nbacktrace_depth = 8");
+    fs::write(&fixture.config, config)?;
+    successful(fixture.prepare(script, &bundle)?)?;
+    let target = ChildGuard(Command::new(&fixture.binary).spawn()?);
+    let stdout = dir.join("stdout");
+    let stderr = dir.join("stderr");
+    let expected = [
+        ("unmapped_probe", "offsets_unavailable", 0),
+        ("partial_probe", "read_error", 1),
+        ("failed_probe", "read_error", 2),
+    ];
+    for prepared in [false, true] {
+        let mut command = fixture.command();
+        if prepared {
+            command.arg("run-bundle").arg(&bundle);
+        } else {
+            command
+                .arg("-t")
+                .arg(&fixture.binary)
+                .args(["--script", script, "--config"])
+                .arg(&fixture.config);
+        }
+        let mut tracer = ChildGuard(
+            command
+                .arg("-p")
+                .arg(target.0.id().to_string())
+                .args(["--no-status", "--script-output", "jsonl"])
+                .stdout(File::create(&stdout)?)
+                .stderr(File::create(&stderr)?)
+                .spawn()?,
+        );
+        let output = wait_for_bundle_output(&mut tracer, &stdout, &stderr, |out| {
+            out.ends_with('\n') && expected.iter().all(|(name, _, _)| out.contains(name))
+        })?;
+        common::termination::send_sigterm(tracer.0.id(), "backtrace status tracer")?;
+        ensure!(tracer.0.wait()?.success());
+        let events = output
+            .lines()
+            .map(serde_json::from_str::<serde_json::Value>)
+            .collect::<Result<Vec<_>, _>>()?;
+        for (name, status, execution) in expected {
+            let event = events
+                .iter()
+                .find(|e| {
+                    e["trace"]["target"]
+                        .as_str()
+                        .is_some_and(|t| t.contains(name))
+                })
+                .context(name)?;
+            let bt = event["items"]
+                .as_array()
+                .context("items")?
+                .iter()
+                .find(|i| i["kind"] == "backtrace")
+                .context("backtrace")?;
+            ensure!(
+                bt["physical_frame_count"] == 2
+                    && bt["status"] == status
+                    && event["execution_status"] == execution,
+                "prepared={prepared}, expected {status}/{execution}: {event}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn test_prepared_bundle_raw_backtrace_keeps_cfi_without_display_tables() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let fixture = Fixture::new(true)?;
+    let dir = fixture.directory.path();
+    let bundle = dir.join("raw.gsb");
+    let script = SCRIPT.replace(
+        "$pid, $tid;",
+        "$pid, $tid; if true { backtrace raw noinline; }",
+    );
+    // 34 frames use all 32 one-frame steps. At 35 the step must grow.
+    let config = fs::read_to_string(&fixture.config)?;
+    let depths = [34, 35, 128];
+    for depth in depths {
+        fs::write(
+            &fixture.config,
+            config.replace("[ebpf]", &format!("[ebpf]\nbacktrace_depth = {depth}")),
+        )?;
+        let bundle = bundle.with_extension(format!("{depth}.gsb"));
+        successful(fixture.prepare(&script, &bundle)?)?;
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+        let module = &saved["modules"][0];
+        ensure!(!module["unwind_rows"].as_array().context("CFI")?.is_empty());
+        for table in ["files", "signatures", "ranges"] {
+            ensure!(
+                module["symbols"][table]
+                    .as_array()
+                    .context("table")?
+                    .is_empty(),
+                "unexpected raw {table}"
+            );
+        }
+    }
+    fs::remove_file(&fixture.debug)?;
+    if ghostscope_loader::KernelCapabilities::detect_for_startup(true)?.supports_uprobe_multi {
+        let target = ChildGuard(Command::new(&fixture.binary).args(["42", "130"]).spawn()?);
+        for depth in depths {
+            let bundle = bundle.with_extension(format!("{depth}.gsb"));
+            let (out, _) = capture(&fixture, target.0.id(), Some(&bundle))?;
+            ensure!(
+                out.contains(&format!("#{} 0x", depth - 1))
+                    && !out.contains(&format!("#{depth} 0x"))
+                    && out.contains(" raw=0x")
+                    && out.contains(" cookie=0x"),
+                "unexpected raw depth {depth}: {out}"
+            );
+        }
     }
     Ok(())
 }
