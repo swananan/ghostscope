@@ -3,7 +3,7 @@ use crate::{
     core::{
         attr_u64, Availability, FunctionId, InlineContextId, Result, ScopeId, UnsupportedReason,
     },
-    index::{BlockIndexBuilder, FunctionBlocks, VarRef},
+    index::{BlockIndex, BlockIndexBuilder, FunctionBlocks, VarRef},
     parser::ExpressionEvaluator,
     semantics::{
         resolve_attr_with_unit_origins, resolve_name_with_origins, resolve_origin_entry,
@@ -233,15 +233,9 @@ impl LoadedObjfile {
                 .expect("lightweight index lock poisoned")
                 .find_cus_by_address(address)
                 .collect::<Vec<_>>();
-            let mut functions = Vec::new();
-            for cu_off in compilation_units {
-                if let Some(mut unit_functions) = builder.build_for_unit(cu_off) {
-                    functions.append(&mut unit_functions);
-                }
-            }
-            if !functions.is_empty() {
-                self.add_block_index_functions_if_missing(address, functions);
-            }
+            BlockIndex::ensure_units(&self.block_index, compilation_units, |cu| {
+                builder.build_for_unit(cu)
+            });
         }
     }
 
@@ -418,19 +412,12 @@ impl LoadedObjfile {
     ) -> Result<PcScopes> {
         self.ensure_block_index_for_address(address);
 
-        let func = match self
-            .block_index
-            .read()
-            .expect("block index lock poisoned")
-            .find_function_by_pc(address)
-            .cloned()
-        {
-            Some(func) => func,
-            None => return Ok((None, None, Vec::new(), Vec::new())),
+        let index = self.block_index.read().expect("block index lock poisoned");
+        let Some(func) = index.find_function_by_pc(address) else {
+            return Ok((None, None, Vec::new(), Vec::new()));
         };
 
-        let header = self.dwarf().unit_header(func.cu_offset)?;
-        let unit = self.dwarf().unit(header)?;
+        let unit = self.unit(func.cu_offset)?;
         let cu = cu_id(func.cu_offset);
         let function_die = die_ref(module, func.cu_offset, func.die_offset);
         let function = Some(FunctionId {

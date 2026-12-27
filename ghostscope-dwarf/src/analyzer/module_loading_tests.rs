@@ -10,6 +10,10 @@ use std::{
 };
 
 fn write_module(path: &Path) {
+    write_module_with_inline(path, false);
+}
+
+fn write_module_with_inline(path: &Path, inline: bool) {
     use gimli::write::{Address, AttributeValue, Dwarf, EndianVec, LineProgram, Sections, Unit};
 
     let mut object = object::write::Object::new(
@@ -57,6 +61,21 @@ fn write_module(path: &Path) {
         AttributeValue::Address(Address::Constant(1)),
     );
     entry.set(gimli::DW_AT_high_pc, AttributeValue::Udata(1));
+    if inline {
+        let child = unit.add(function, gimli::DW_TAG_inlined_subroutine);
+        let entry = unit.get_mut(child);
+        entry.set(gimli::DW_AT_name, AttributeValue::String(b"main".to_vec()));
+        entry.set(
+            gimli::DW_AT_linkage_name,
+            AttributeValue::String(b"_RNvCs73fAdSrgOJL_4test4main".to_vec()),
+        );
+        entry.set(
+            gimli::DW_AT_low_pc,
+            AttributeValue::Address(Address::Constant(1)),
+        );
+        entry.set(gimli::DW_AT_high_pc, AttributeValue::Udata(1));
+        entry.set(gimli::DW_AT_call_line, AttributeValue::Udata(42));
+    }
     let mut sections = Sections::new(EndianVec::new(gimli::LittleEndian));
     dwarf.write(&mut sections).unwrap();
     sections
@@ -73,6 +92,43 @@ fn write_module(path: &Path) {
         })
         .unwrap();
     std::fs::write(path, object.write().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn prepared_frames_preserve_rust_inline_names_in_both_display_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    for inline in [false, true] {
+        let path = dir.path().join(format!("inline-{inline}"));
+        write_module_with_inline(&path, inline);
+        let analyzer = DwarfAnalyzer::from_exec_path(&path).await.unwrap();
+        let ranges = analyzer.prepare_display_ranges(&path, 1).unwrap();
+        assert_eq!(ranges.len(), 1);
+        let range = &ranges[0];
+        assert_eq!((range.start, range.end), (1, 2));
+        assert_eq!(range.short != range.full, inline);
+        for full in [false, true] {
+            let frame = if full { &range.full } else { &range.short };
+            let live = analyzer
+                .resolve_pc_for_display(&ModuleAddress::new(path.clone(), 1), full)
+                .unwrap();
+            assert_eq!(frame.function, live.function_name);
+            assert_eq!(frame.inline_frames.len(), usize::from(inline));
+            if inline {
+                assert_eq!(
+                    frame.inline_frames[0].function,
+                    live.inline_chain[0].function_name
+                );
+                assert_eq!(
+                    frame.inline_frames[0]
+                        .location
+                        .as_ref()
+                        .unwrap()
+                        .line_number,
+                    42
+                );
+            }
+        }
+    }
 }
 
 fn runtime_module(path: &Path) -> LoadedModuleRuntimeInfo {

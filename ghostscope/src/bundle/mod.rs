@@ -1,7 +1,9 @@
 //! Offline compilation and a DWARF-free, LLVM-free attach path.
 mod artifact;
 mod inspect;
+mod symbols;
 pub(crate) use inspect::inspect;
+pub(crate) use symbols::SymbolTable;
 
 use anyhow::{ensure, Context, Result};
 use clap::Parser;
@@ -17,7 +19,7 @@ use crate::config::args::{PrepareArgs, RunBundleArgs};
 use crate::config::{Args, Config, ResolvedConfig, UserConfig};
 use crate::core::GhostSession;
 use crate::trace::backtrace_runtime::BacktraceRuntimeRunner;
-use artifact::{Bundle, Module, MAX_DISPLAY_RANGES, MAX_MODULES};
+use artifact::{Bundle, Module, MAX_MODULES};
 
 // This is a compilation profile, not a probe of the preparing machine's kernel.
 // Runtime must explicitly verify it before loading any saved bytecode.
@@ -107,11 +109,14 @@ pub(crate) async fn prepare(args: PrepareArgs) -> Result<()> {
         .any(|probe| probe.backtrace.is_some());
     for module in &mut modules {
         if has_backtrace {
-            module.display_ranges = session
+            let analyzer = session
                 .process_analyzer
                 .as_ref()
-                .context("missing preparation analyzer")?
-                .prepare_display_ranges(std::path::Path::new(&module.path), MAX_DISPLAY_RANGES)?;
+                .context("missing preparation analyzer")?;
+            module.symbols = Some(SymbolTable::prepare(
+                analyzer,
+                std::path::Path::new(&module.path),
+            )?);
         }
         module
             .open_verified(&module.path)
@@ -172,7 +177,12 @@ pub(crate) async fn run(args: RunBundleArgs) -> Result<()> {
     let symbols = bundle
         .modules
         .iter_mut()
-        .map(|module| (module.cookie, std::mem::take(&mut module.display_ranges)))
+        .map(|module| {
+            (
+                module.cookie,
+                module.symbols.take().expect("validated symbol table"),
+            )
+        })
         .collect();
     let script = std::mem::take(&mut bundle.script);
     let compilation = bundle.into_compilation(&verified, args.pid)?;

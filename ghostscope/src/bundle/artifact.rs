@@ -7,15 +7,17 @@ use ghostscope_process::module_probe::{FileOffset, ModuleProbe};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroUsize;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
+use super::SymbolTable;
 use crate::config::settings::{EbpfConfig, ValueAdapterConfig};
 
 // Bump when the stored probe/context schema or compiled runtime ABI changes.
-const FORMAT_VERSION: u32 = 4;
+const FORMAT_VERSION: u32 = 5;
+const MIN_FORMAT_VERSION: u32 = 4;
 const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 pub(super) const MAX_MODULES: usize = 64;
 pub(super) const MAX_DISPLAY_RANGES: usize = 131_072;
@@ -41,7 +43,11 @@ pub(super) struct Module {
     pub sha256: [u8; 32],
     pub cookie: u64,
     pub unwind_rows: Vec<ghostscope_protocol::BacktraceUnwindRow>,
-    pub display_ranges: Vec<ghostscope_dwarf::PreparedDisplayRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbols: Option<SymbolTable>,
+    // Accepted on input only, for version 4.
+    #[serde(skip_serializing)]
+    display_ranges: Option<Vec<ghostscope_dwarf::PreparedDisplayRange>>,
 }
 
 /// The file used for replay stays open from identity verification through attach.
@@ -69,7 +75,8 @@ impl Module {
             sha256,
             cookie,
             unwind_rows: Vec::new(),
-            display_ranges: Vec::new(),
+            symbols: Some(SymbolTable::default()),
+            display_ranges: None,
         })
     }
 
@@ -262,10 +269,27 @@ impl Bundle {
         }
         let version: Version = serde_json::from_slice(&bytes).context("invalid trace bundle")?;
         ensure!(
-            version.format_version == FORMAT_VERSION,
+            matches!(version.format_version, MIN_FORMAT_VERSION..=FORMAT_VERSION),
             "unsupported bundle format version; prepare it again"
         );
-        let bundle: Self = serde_json::from_slice(&bytes).context("invalid trace bundle")?;
+        let mut bundle: Self = serde_json::from_slice(&bytes).context("invalid trace bundle")?;
+        if bundle.format_version < FORMAT_VERSION {
+            for module in &mut bundle.modules {
+                ensure!(
+                    module.symbols.is_none(),
+                    "unexpected indexed symbols in legacy bundle"
+                );
+                let ranges = module
+                    .display_ranges
+                    .take()
+                    .context("missing legacy display ranges")?;
+                ensure!(
+                    ranges.len() <= MAX_DISPLAY_RANGES,
+                    "bundle symbol range limit exceeded"
+                );
+                module.symbols = Some(SymbolTable::from_legacy(ranges));
+            }
+        }
         bundle.validate_structure()?;
         Ok(bundle)
     }
@@ -291,7 +315,7 @@ impl Bundle {
         self.ebpf.validate("trace bundle")?;
         self.value_adapter.validate("trace bundle")?;
         ensure!(
-            self.format_version == FORMAT_VERSION,
+            matches!(self.format_version, MIN_FORMAT_VERSION..=FORMAT_VERSION),
             "unsupported bundle format version; prepare it again"
         );
         ensure!(!self.probes.is_empty(), "bundle contains no probes");
@@ -307,17 +331,14 @@ impl Bundle {
                 self.ebpf.backtrace_unwind_rows_max_entries,
             )?;
             ensure!(
-                module.display_ranges.len() <= MAX_DISPLAY_RANGES,
-                "bundle symbol range limit exceeded"
+                module.display_ranges.is_none(),
+                "unexpected legacy display ranges"
             );
-            let mut previous_end = 0;
-            for range in &module.display_ranges {
-                ensure!(
-                    range.start < range.end && range.start >= previous_end,
-                    "invalid or overlapping bundle symbol ranges"
-                );
-                previous_end = range.end;
-            }
+            module
+                .symbols
+                .as_ref()
+                .context("missing bundle symbol table")?
+                .validate()?;
             ensure!(
                 !module.path.is_empty() && paths.insert(&module.path),
                 "empty or duplicate module path in bundle"
@@ -394,7 +415,11 @@ impl Bundle {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(file.as_file_mut(), self)?;
+        {
+            let mut writer = BufWriter::new(file.as_file_mut());
+            serde_json::to_writer(&mut writer, self)?;
+            writer.flush()?;
+        }
         ensure!(
             file.as_file().metadata()?.len() <= MAX_BUNDLE_BYTES,
             "bundle exceeds 64 MiB limit"
@@ -616,7 +641,8 @@ mod tests {
                     sha256: [0; 32],
                     cookie: index as u64,
                     unwind_rows: Vec::new(),
-                    display_ranges: Vec::new(),
+                    symbols: Some(SymbolTable::default()),
+                    display_ranges: None,
                 })
                 .collect(),
             script: String::new(),
@@ -746,7 +772,8 @@ mod tests {
                 path: "unused".into(),
                 sha256: [0; 32],
                 unwind_rows: Vec::new(),
-                display_ranges: Vec::new(),
+                symbols: Some(SymbolTable::default()),
+                display_ranges: None,
                 cookie: 1,
             }],
             script: String::new(),

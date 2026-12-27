@@ -74,7 +74,11 @@ impl<'a> From<&'a Bundle> for Summary<'a> {
                         .collect(),
                     cookie: format!("0x{:016x}", module.cookie),
                     unwind_rows: module.unwind_rows.len(),
-                    symbol_ranges: module.display_ranges.len(),
+                    symbol_ranges: module
+                        .symbols
+                        .as_ref()
+                        .expect("validated symbol table")
+                        .len(),
                 })
                 .collect(),
             probes: bundle
