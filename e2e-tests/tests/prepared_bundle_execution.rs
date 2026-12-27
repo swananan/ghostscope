@@ -1337,8 +1337,8 @@ fn test_prepared_bundle_unprivileged_roundtrip_without_debug_info() -> Result<()
     Ok(())
 }
 
-#[test]
-fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
+#[tokio::test]
+async fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
     common::init();
     if !host_topology()? {
         return Ok(());
@@ -1384,6 +1384,10 @@ fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
             r#"trace shared_probe { if true { print "SAVED_BT"; bt full; print "RAW_BT"; bt raw; } }"#,
             &bundle, &fixture.libraries)?)?;
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+        ensure!(
+            saved["format_version"] == 5,
+            "expected compact display format"
+        );
         for module in saved["modules"].as_array().context("module list")? {
             ensure!(
                 !module["unwind_rows"]
@@ -1392,14 +1396,51 @@ fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
                     .is_empty(),
                 "missing CFI"
             );
+            let ranges = module["symbols"]["ranges"]
+                .as_array()
+                .context("display ranges")?;
+            ensure!(!ranges.is_empty(), "missing symbols");
             ensure!(
-                !module["display_ranges"]
-                    .as_array()
-                    .context("display ranges")?
-                    .is_empty(),
-                "missing symbols"
+                ranges.iter().all(|range| range["full"].is_null()),
+                "C frames should share both display modes"
             );
         }
+        // Produce the v4 representation directly from DWARF, independently
+        // of the v5 signature and file tables. Replay both after removing it.
+        let mut legacy = saved.clone();
+        legacy["format_version"] = 4.into();
+        for module in legacy["modules"].as_array_mut().context("module list")? {
+            let path = Path::new(module["path"].as_str().context("module path")?);
+            let analyzer = ghostscope_dwarf::DwarfAnalyzer::from_exec_path(path).await?;
+            let ranges = analyzer.prepare_display_ranges(path, 131_072)?;
+            ensure!(!ranges.is_empty(), "missing v4 symbols");
+            module.as_object_mut().context("module")?.remove("symbols");
+            module["display_ranges"] = serde_json::to_value(ranges)?;
+        }
+        let legacy_path = dir.join("legacy.gsb");
+        fs::write(&legacy_path, serde_json::to_vec(&legacy)?)?;
+        successful(
+            fixture
+                .base
+                .command()
+                .arg("inspect-bundle")
+                .arg(&legacy_path)
+                .output()?,
+        )?;
+        legacy["modules"][0]["display_ranges"][0]["full"] = serde_json::Value::Null;
+        let incomplete = dir.join("incomplete.gsb");
+        fs::write(&incomplete, serde_json::to_vec(&legacy)?)?;
+        ensure!(
+            !fixture
+                .base
+                .command()
+                .arg("inspect-bundle")
+                .arg(&incomplete)
+                .output()?
+                .status
+                .success(),
+            "accepted incomplete v4 frames"
+        );
         ensure!(
             saved["probes"][0]["backtrace"]["tail_call_program"].is_string(),
             "missing tail-call program"
@@ -1407,50 +1448,54 @@ fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
         fixture.remove_debug_inputs()?;
         fs::write(&fixture.gate, b"ready")?;
         let target = fixture.start(42, false)?;
-        let stdout = dir.join("bt.stdout");
-        let stderr = dir.join("bt.stderr");
-        let mut tracer = ChildGuard(
-            fixture
-                .base
-                .command()
-                .arg("run-bundle")
-                .arg(&bundle)
-                .arg("-p")
-                .arg(target.0.id().to_string())
-                .args(["--no-status", "--script-output", "plain"])
-                .stdout(Stdio::from(File::create(&stdout)?))
-                .stderr(Stdio::from(File::create(&stderr)?))
-                .spawn()?,
-        );
-        let output = wait_for_bundle_output(&mut tracer, &stdout, &stderr, |output| {
-            output.contains("#8 main")
-                && output.contains("RAW_BT")
-                && output.contains("libbundle_a.so+")
-                && output.contains("libbundle_b.so+")
-        })?;
-        for name in [
-            "#0 shared_probe",
-            "#1 bundle_chain_0",
-            "#7 bundle_chain_6",
-            "#8 main",
-            "target.c:",
-            "libbundle_a.c:",
-            "libbundle_b.c:",
-        ] {
+        for path in [&bundle, &legacy_path] {
+            let stdout = dir.join("bt.stdout");
+            let stderr = dir.join("bt.stderr");
+            let mut tracer = ChildGuard(
+                fixture
+                    .base
+                    .command()
+                    .arg("run-bundle")
+                    .arg(path)
+                    .arg("-p")
+                    .arg(target.0.id().to_string())
+                    .args(["--no-status", "--script-output", "plain"])
+                    .stdout(Stdio::from(File::create(&stdout)?))
+                    .stderr(Stdio::from(File::create(&stderr)?))
+                    .spawn()?,
+            );
+            let output = wait_for_bundle_output(&mut tracer, &stdout, &stderr, |output| {
+                output.contains("#8 main")
+                    && output.contains("RAW_BT")
+                    && output.contains("libbundle_a.so+")
+                    && output.contains("libbundle_b.so+")
+            })?;
+            for name in [
+                "#0 shared_probe(int value)",
+                "#1 bundle_chain_0",
+                "#7 bundle_chain_6",
+                "#8 main",
+                "target.c:",
+                "libbundle_a.c:",
+                "libbundle_b.c:",
+            ] {
+                ensure!(
+                    output.contains(name),
+                    "missing saved frame {name} in {}: {output}",
+                    path.display()
+                );
+            }
             ensure!(
-                output.contains(name),
-                "missing saved frame {name}: {output}"
+                !output.contains("stopped: invalid frame")
+                    && !output.contains("stopped: read error"),
+                "saved CFI failed: {output}"
+            );
+            common::termination::send_sigterm(tracer.0.id(), "saved backtrace tracer")?;
+            ensure!(
+                tracer.0.wait()?.success(),
+                "saved backtrace tracer failed shutdown"
             );
         }
-        ensure!(
-            !output.contains("stopped: invalid frame") && !output.contains("stopped: read error"),
-            "saved CFI failed: {output}"
-        );
-        common::termination::send_sigterm(tracer.0.id(), "saved backtrace tracer")?;
-        ensure!(
-            tracer.0.wait()?.success(),
-            "saved backtrace tracer failed shutdown"
-        );
 
         // Structural checks must reject invalid providers before any BPF work.
         for (pointer, value, message) in [
@@ -1465,7 +1510,12 @@ fn test_prepared_bundle_backtrace_without_debug_inputs() -> Result<()> {
                 "invalid or unsorted",
             ),
             (
-                "/modules/0/display_ranges/0/end",
+                "/modules/0/symbols/ranges/0/short/0",
+                serde_json::json!(999999),
+                "invalid bundle signature index",
+            ),
+            (
+                "/modules/0/symbols/ranges/0/end",
                 serde_json::json!(0),
                 "invalid or overlapping",
             ),

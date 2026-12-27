@@ -22,7 +22,7 @@ pub struct PcContext {
     pub address_space: AddressSpaceInfo,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct FunctionParameter {
     pub name: String,
     pub type_name: String,

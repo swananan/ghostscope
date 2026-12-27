@@ -519,7 +519,7 @@ pub struct GhostSession {
     coordinator_snapshot: ProcessManagerSnapshotReader,
     pub sysmon: Option<Arc<Mutex<ProcessSysmon>>>, // Realtime process monitor (exec/fork/exit)
     pub(crate) prepared_backtrace_symbols:
-        std::collections::HashMap<u64, Vec<ghostscope_dwarf::PreparedDisplayRange>>,
+        std::collections::HashMap<u64, crate::bundle::SymbolTable>,
     target_backtrace_runtime_modules_enabled: bool,
     backtrace_runtime_known_cookies: BTreeSet<u64>,
     backtrace_runtime_attempted_cookies: BTreeSet<u64>,

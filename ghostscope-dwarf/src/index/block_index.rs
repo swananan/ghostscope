@@ -13,7 +13,8 @@ use crate::{
     parser::RangeExtractor,
     semantics::{ranges_contain_pc, resolve_origin_entry},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::RwLock;
 
 /// Reference to a variable DIE within a unit (minimal info)
 #[derive(Debug, Clone)]
@@ -207,6 +208,9 @@ pub struct BlockIndex {
     pub functions: Vec<FunctionBlocks>,
     /// Map: function start addr -> function index
     pub func_addr_map: BTreeMap<u64, usize>,
+    /// A PC in a gap remains a miss after indexing its entire CU. Remember
+    /// these scans separately from lazily indexed individual functions.
+    indexed_units: HashSet<gimli::DebugInfoOffset>,
 }
 
 impl BlockIndex {
@@ -230,6 +234,41 @@ impl BlockIndex {
             self.functions.push(fb);
         }
         self.rebuild_incoming_call_site_links();
+    }
+
+    pub(crate) fn ensure_units(
+        index: &RwLock<Self>,
+        units: impl IntoIterator<Item = gimli::DebugInfoOffset>,
+        mut build: impl FnMut(gimli::DebugInfoOffset) -> Option<Vec<FunctionBlocks>>,
+    ) {
+        // Scanning a CU can be slow. Readers of already indexed functions
+        // must be able to proceed while we build the missing units.
+        let missing: Vec<_> = {
+            let index = index.read().expect("block index lock poisoned");
+            let mut seen = HashSet::new();
+            units
+                .into_iter()
+                .filter(|cu| !index.indexed_units.contains(cu) && seen.insert(*cu))
+                .collect()
+        };
+        let built: Vec<_> = missing
+            .into_iter()
+            .filter_map(|cu| build(cu).map(|functions| (cu, functions)))
+            .collect();
+        if built.is_empty() {
+            return;
+        }
+        let mut index = index.write().expect("block index lock poisoned");
+        let mut functions = Vec::new();
+        for (cu, mut unit) in built {
+            // Another lookup may have published the same CU during the scan.
+            if index.indexed_units.insert(cu) {
+                functions.append(&mut unit);
+            }
+        }
+        if !functions.is_empty() {
+            index.add_functions(functions);
+        }
     }
 
     fn find_function_index_by_pc(&self, pc: u64) -> Option<usize> {
@@ -735,6 +774,44 @@ mod tests {
     };
     use gimli::{BigEndian, Format, LittleEndian, Register};
     use std::sync::Arc;
+
+    #[test]
+    fn repeated_gap_lookups_build_each_cu_once_and_retry_failed_scans() {
+        let cu = gimli::DebugInfoOffset(0);
+        let index = RwLock::new(BlockIndex::new());
+        BlockIndex::ensure_units(&index, [cu], |_| None);
+        let mut scans = 0;
+        for pc in [0x1001, 0x1002, 0x1003] {
+            BlockIndex::ensure_units(&index, [cu, cu], |offset| {
+                scans += 1;
+                let mut function = FunctionBlocks::new(offset, gimli::UnitOffset(1));
+                function.ranges = vec![(0x1000, 0x1001), (0x1004, 0x1005)];
+                Some(vec![function])
+            });
+            assert!(index.read().unwrap().find_function_by_pc(pc).is_none());
+        }
+        let index = index.read().unwrap();
+        assert_eq!(scans, 1);
+        assert_eq!(index.functions.len(), 1);
+        assert!(index.find_function_by_pc(0x1004).is_some());
+    }
+
+    #[test]
+    fn concurrent_unit_scan_can_read_and_publish_without_duplicate_functions() {
+        let index = RwLock::new(BlockIndex::new());
+        let cu = gimli::DebugInfoOffset(7);
+        BlockIndex::ensure_units(&index, [cu], |offset| {
+            assert!(index.try_write().is_ok(), "scan holds an index lock");
+            // Simulate a competing lookup finishing first.
+            BlockIndex::ensure_units(&index, [cu], |_| {
+                Some(vec![FunctionBlocks::new(offset, gimli::UnitOffset(1))])
+            });
+            Some(vec![FunctionBlocks::new(offset, gimli::UnitOffset(2))])
+        });
+        let index = index.read().unwrap();
+        assert_eq!(index.functions.len(), 1);
+        assert_eq!(index.functions[0].die_offset, gimli::UnitOffset(1));
+    }
 
     #[test]
     fn block_path_for_pc_ignores_non_containing_siblings() {

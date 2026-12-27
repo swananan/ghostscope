@@ -135,14 +135,23 @@ preparation rather than silently dropping metadata. Treat a bundle as
 executable code: run only artifacts from a trusted preparation workflow. The
 identity checks establish which target it was prepared for, not who produced it.
 Reprepare after changing the target, script, compilation configuration, or
-GhostScope version. The schema with runtime binding and saved backtraces is version 4; earlier bundles must
-be prepared again, including single-module bundles.
+GhostScope version. New bundles use format version 5. Within a module, display
+intervals share function signatures, inline stacks and source file paths. Each
+interval keeps its own source coordinates and stores a separate full frame only
+when the two displays differ. The reader also accepts version 4
+(with both displays present), subject to the usual compatibility checks. Older
+readers cannot load version 5. Reprepare bundles older than version 4.
 
 The runtime uses the saved eBPF configuration rather than the current user's
 configuration file. `--script-output pretty|plain|jsonl` and `--no-status` control
 runtime presentation.
 
 ## Measuring startup cost
+
+The [startup benchmark](../scripts/runtime-perf/README.md#prepared-bundle-startup)
+compares ordinary scripts, verified analysis cache hits and prepared bundles
+with and without `bt full`. It reports P50/P95 time to readiness, peak RSS,
+preparation time, artifact size and the estimated break-even attach count.
 
 Preparation reports its compilation time; `run-bundle` reports time to attachment
 unless `--no-status` is set. Target hashing, ELF mapping discovery, kernel

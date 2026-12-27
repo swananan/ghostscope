@@ -47,7 +47,7 @@ impl<'a> FrameRenderInput<'a> {
 
 #[derive(Debug)]
 pub struct BacktraceRenderer {
-    prepared_symbols: HashMap<u64, Vec<ghostscope_dwarf::PreparedDisplayRange>>,
+    prepared_symbols: HashMap<u64, crate::bundle::SymbolTable>,
     #[cfg(test)]
     frame_cache: SimpleCache<FrameRenderCacheKey, Vec<String>>,
     frame_display_cache: SimpleCache<FrameRenderCacheKey, Vec<BacktraceDisplayFrame>>,
@@ -155,9 +155,7 @@ struct StatusCacheKey {
 }
 
 impl BacktraceRenderer {
-    pub fn with_prepared_symbols(
-        symbols: HashMap<u64, Vec<ghostscope_dwarf::PreparedDisplayRange>>,
-    ) -> Self {
+    pub fn with_prepared_symbols(symbols: HashMap<u64, crate::bundle::SymbolTable>) -> Self {
         Self {
             prepared_symbols: symbols,
             ..Self::default()
@@ -592,50 +590,48 @@ impl BacktraceRenderer {
         }
 
         if let Some(module) = &module {
-            if let Some(ranges) = self.prepared_symbols.get(&module.cookie) {
-                let position = ranges.partition_point(|range| range.start <= lookup_pc);
-                if let Some(range) = position
-                    .checked_sub(1)
-                    .and_then(|position| ranges.get(position))
-                    .filter(|range| lookup_pc < range.end)
-                {
-                    let info = if full { &range.full } else { &range.short };
-                    let module_text = format_module_offset(&module.module_path, frame_pc);
-                    let make_frame =
-                        |function, location, parameters, inline| BacktraceDisplayFrame {
-                            index,
-                            inline,
-                            function,
-                            parameters,
-                            address: None,
-                            location,
-                            module: module_text.clone(),
-                            raw_ip: None,
-                            cookie: None,
-                            flags: None,
-                        };
-                    let mut frames = Vec::new();
-                    if inline {
-                        for frame in &info.inline_frames {
-                            if frame.function.is_some() {
-                                frames.push(make_frame(
-                                    frame.function.clone(),
-                                    frame.location.as_ref().map(format_prepared_line_info),
-                                    Vec::new(),
-                                    true,
-                                ));
-                            }
+            if let Some(frame) = self
+                .prepared_symbols
+                .get(&module.cookie)
+                .and_then(|symbols| symbols.lookup(lookup_pc, full))
+            {
+                let info = frame.signature;
+                let module_text = format_module_offset(&module.module_path, frame_pc);
+                let make_frame = |function, location, parameters, inline| BacktraceDisplayFrame {
+                    index,
+                    inline,
+                    function,
+                    parameters,
+                    address: None,
+                    location,
+                    module: module_text.clone(),
+                    raw_ip: None,
+                    cookie: None,
+                    flags: None,
+                };
+                let mut frames = Vec::new();
+                if inline {
+                    for frame in &info.inline_frames {
+                        if frame.function.is_some() {
+                            frames.push(make_frame(
+                                frame.function.clone(),
+                                frame.location.as_ref().map(format_prepared_line_info),
+                                Vec::new(),
+                                true,
+                            ));
                         }
                     }
-                    frames.push(make_frame(
-                        info.function.clone(),
-                        info.location.as_ref().map(format_prepared_line_info),
-                        info.parameters.iter().map(format_parameter).collect(),
-                        false,
-                    ));
-                    self.frame_display_cache.insert(cache_key, frames.clone());
-                    return frames;
                 }
+                frames.push(make_frame(
+                    info.function.clone(),
+                    frame
+                        .location
+                        .map(|(file, line, column)| format_source_coordinates(file, line, column)),
+                    info.parameters.iter().map(format_parameter).collect(),
+                    false,
+                ));
+                self.frame_display_cache.insert(cache_key, frames.clone());
+                return frames;
             }
         }
 
