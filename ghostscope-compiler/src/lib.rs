@@ -194,6 +194,8 @@ pub struct CompileOptions {
     pub max_trace_event_size: u32,
     /// Max DWARF-unwound frames captured by each `bt`/`backtrace` instruction.
     pub backtrace_depth: u8,
+    /// Favor smaller backtrace programs at attachment time over fewer tail calls per event.
+    pub compact_backtrace: bool,
     /// Optional single-address filter: if set, only the Nth (1-based) address
     /// resolved for a target will be compiled. When None, compile all.
     pub selected_index: Option<NonZeroUsize>,
@@ -247,6 +249,7 @@ impl Default for CompileOptions {
             special_pid_ns: None,
             proc_offsets_pid_ns: None,
             input_pid: None,
+            compact_backtrace: false,
             runtime_pid_binding: false,
             runtime_capabilities: RuntimeCapabilities::default(),
         }

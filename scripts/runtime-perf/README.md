@@ -122,6 +122,12 @@ using `ceil(prepare time / (script P50 - mode P50))`. When the measured savings
 are zero or negative the report shows `never`. Small differences can be noise.
 The cache cost can also be shared across scripts. No timing threshold gates CI.
 
+To profile [bundle attachment phases](../../docs/prepared-traces.md#measuring-startup-cost),
+run `sudo python3 scripts/runtime-perf/startup_perf.py --build-profile release --bundle-timings`.
+The JSON includes each sample's `timings_us` and the Markdown shows per-phase medians.
+The ready latency includes writing that diagnostic line. Leave the flag off when
+comparing with older binaries.
+
 For a longer preparation timeout, invoke the harness directly with
 `sudo python3 scripts/runtime-perf/startup_perf.py --build-profile release --corpus medium --prepare-timeout 1200`.
 The defaults allow 600 seconds per preparation and 120 seconds per attach.

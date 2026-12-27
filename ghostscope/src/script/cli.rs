@@ -1,6 +1,7 @@
 use crate::core::GhostSession;
 use anyhow::{Context, Result};
 use ghostscope_compiler::script::FailedTarget;
+use ghostscope_loader::AttachTimings;
 use tracing::{error, info, warn};
 
 use super::attach::{
@@ -97,7 +98,9 @@ pub async fn compile_and_load_script_for_cli(
     prepare_runtime_modules_before_compile(script, session, &mut compile_options).await?;
 
     let compilation_result = compile_script_for_cli(script, session, &compile_options)?;
-    load_compiled_script_for_cli(script, compilation_result, session, &compile_options, None).await
+    load_compiled_script_for_cli(script, compilation_result, session, &compile_options, None)
+        .await?;
+    Ok(())
 }
 
 pub(crate) async fn load_compiled_script_for_cli(
@@ -106,7 +109,8 @@ pub(crate) async fn load_compiled_script_for_cli(
     session: &mut GhostSession,
     compile_options: &ghostscope_compiler::CompileOptions,
     attach_targets: Option<&std::collections::HashMap<String, String>>,
-) -> Result<()> {
+) -> Result<AttachTimings> {
+    let mut timings = AttachTimings::default();
     ensure_prefill_for_session_pid(session)?;
 
     let ghostscope_compiler::CompilationResult {
@@ -149,6 +153,12 @@ pub(crate) async fn load_compiled_script_for_cli(
                     "✓ Successfully attached uprobe for trace_id {}",
                     config.assigned_trace_id
                 );
+                let probe = loader.attach_timings();
+                timings.object_load += probe.object_load;
+                timings.cfi += probe.cfi;
+                timings.tail_load += probe.tail_load;
+                timings.program_load += probe.program_load;
+                timings.attach += probe.attach;
                 register_attached_trace(session, script, config, loader).await?;
             }
             Err(e) => {
@@ -166,10 +176,13 @@ pub(crate) async fn load_compiled_script_for_cli(
     }
 
     info!("Successfully attached {} uprobes", uprobe_configs.len());
-    Ok(())
+    Ok(timings)
 }
 
-fn handle_empty_cli_configs(session: &GhostSession, failed_targets: &[FailedTarget]) -> Result<()> {
+fn handle_empty_cli_configs(
+    session: &GhostSession,
+    failed_targets: &[FailedTarget],
+) -> Result<AttachTimings> {
     if !failed_targets.is_empty() {
         let mut details = String::new();
         for failed in failed_targets {

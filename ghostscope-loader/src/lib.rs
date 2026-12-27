@@ -42,7 +42,7 @@ use std::os::unix::io::RawFd;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::task::Poll;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{io, ops::ControlFlow};
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
@@ -143,6 +143,72 @@ struct RingBufEventMap {
     // deregisters the borrowed fd before RingBuf closes the underlying fd.
     readiness: AsyncFd<EventBufferFd>,
     ringbuf: RingBuf<MapData>,
+}
+
+fn write_unwind_rows(
+    array: &mut Array<&mut MapData, BacktraceUnwindRow>,
+    start: u32,
+    rows: &[BacktraceUnwindRow],
+) -> Result<()> {
+    use aya::maps::IterableMap;
+    use aya_obj::generated::{bpf_attr, bpf_cmd};
+    use std::os::fd::AsFd;
+
+    if rows.len() > array.len().saturating_sub(start) as usize {
+        return Err(LoaderError::Generic(
+            "unwind rows exceed bt_unwind_rows capacity".into(),
+        ));
+    }
+    let (start, rows) = batch_unwind_rows(start, rows, |keys, rows| {
+        // SAFETY: Zero is valid for all fields of the BPF syscall ABI union.
+        let mut attr = unsafe { std::mem::zeroed::<bpf_attr>() };
+        attr.batch.map_fd = array.map().fd().as_fd().as_raw_fd() as u32;
+        attr.batch.keys = keys.as_ptr() as u64;
+        attr.batch.values = rows.as_ptr() as u64;
+        attr.batch.count = keys.len() as u32;
+        // SAFETY: Aya checked key and row sizes when constructing the array.
+        // Both slices contain keys.len() elements and remain live through
+        // the synchronous syscall, which updates the batch count in place.
+        unsafe {
+            (libc::syscall(
+                libc::SYS_bpf,
+                bpf_cmd::BPF_MAP_UPDATE_BATCH as libc::c_long,
+                &mut attr,
+                std::mem::size_of::<bpf_attr>(),
+            ) == 0)
+                .then_some(attr.batch.count)
+        }
+    });
+    for (offset, row) in rows.iter().enumerate() {
+        let index = start + offset as u32;
+        array
+            .set(index, row, 0)
+            .map_err(|e| LoaderError::Generic(format!("Failed to set unwind row {index}: {e}")))?;
+    }
+    Ok(())
+}
+
+// Only advance past complete batches. The caller replays the remainder with
+// BPF_ANY before publishing any module range, including any partially written rows.
+fn batch_unwind_rows(
+    mut start: u32,
+    mut rows: &[BacktraceUnwindRow],
+    mut update: impl FnMut(&[u32], &[BacktraceUnwindRow]) -> Option<u32>,
+) -> (u32, &[BacktraceUnwindRow]) {
+    // Bound scratch storage even when a large module fills the whole map.
+    let mut keys = [0u32; 1024];
+    while rows.len() >= 32 {
+        let count = rows.len().min(keys.len());
+        for (offset, key) in keys[..count].iter_mut().enumerate() {
+            *key = start + offset as u32;
+        }
+        if update(&keys[..count], &rows[..count]) != Some(count as u32) {
+            break;
+        }
+        start += count as u32;
+        rows = &rows[count..];
+    }
+    (start, rows)
 }
 
 fn log_backtrace_unwind_row_samples<T: Borrow<MapData>>(
@@ -482,6 +548,16 @@ fn loaded_uprobe<'a>(bpf: &'a mut Ebpf, name: &str) -> Result<&'a mut UProbe> {
         .map_err(|e| LoaderError::Generic(format!("Program '{name}' is not a UProbe: {e:?}")))
 }
 
+/// Wall time spent in the initial load and attachment calls for one probe.
+#[derive(Default)]
+pub struct AttachTimings {
+    pub object_load: Duration,
+    pub cfi: Duration,
+    pub tail_load: Duration,
+    pub program_load: Duration,
+    pub attach: Duration,
+}
+
 /// Main eBPF program loader and manager
 ///
 /// Manages the lifecycle of eBPF programs and provides methods for:
@@ -490,6 +566,7 @@ fn loaded_uprobe<'a>(bpf: &'a mut Ebpf, name: &str) -> Result<&'a mut UProbe> {
 /// - Reading trace events
 /// - Managing BPF maps
 pub struct GhostScopeLoader {
+    timings: AttachTimings,
     /// Loaded eBPF program
     bpf: Ebpf,
     uprobe: UprobeState,
@@ -535,6 +612,10 @@ impl std::fmt::Debug for GhostScopeLoader {
 }
 
 impl GhostScopeLoader {
+    pub fn attach_timings(&self) -> &AttachTimings {
+        &self.timings
+    }
+
     // ============================================================================
     // Lifecycle Management
     // ============================================================================
@@ -696,10 +777,15 @@ impl GhostScopeLoader {
                 pin_dir.display()
             );
         }
+        let started = Instant::now();
         match loader.load(bytecode) {
             Ok(bpf) => {
                 info!("Successfully loaded eBPF program");
                 let mut loader = Self {
+                    timings: AttachTimings {
+                        object_load: started.elapsed(),
+                        ..Default::default()
+                    },
                     bpf,
                     uprobe: UprobeState::New,
                     bt_prog_array: None,
@@ -783,7 +869,9 @@ impl GhostScopeLoader {
                 "bt tail-call program '{program_name}' is not a UProbe: {e:?}"
             ))
         })?;
+        let started = Instant::now();
         program.load().map_err(LoaderError::Program)?;
+        self.timings.tail_load = started.elapsed();
         let step_fd = program
             .fd()
             .map_err(LoaderError::Program)?
@@ -863,7 +951,9 @@ impl GhostScopeLoader {
             Some(offset) => UProbeAttachLocation::AbsoluteOffset(offset),
             None => UProbeAttachLocation::Function(function_name),
         };
+        let started = Instant::now();
         let attach_result = attach_location.attach(program, target_binary, pid);
+        self.timings.attach = started.elapsed();
 
         match attach_result {
             Ok(link) => {
@@ -1013,8 +1103,10 @@ impl GhostScopeLoader {
 
         // Load the program
         info!("About to load eBPF program");
+        let started = Instant::now();
         match program.load() {
             Ok(()) => {
+                self.timings.program_load = started.elapsed();
                 info!("Program loaded successfully");
             }
             Err(e) => {
@@ -1523,9 +1615,11 @@ impl GhostScopeLoader {
             return Ok(());
         }
 
+        let started = Instant::now();
         if !self.shared_backtrace_maps {
             self.populate_backtrace_unwind_rows(rows)?;
             self.populate_backtrace_module_row_ranges(ranges)?;
+            self.timings.cfi = started.elapsed();
             return Ok(());
         }
 
@@ -1569,6 +1663,7 @@ impl GhostScopeLoader {
             )?;
         }
 
+        self.timings.cfi = started.elapsed();
         Ok(())
     }
 
@@ -1589,11 +1684,7 @@ impl GhostScopeLoader {
             LoaderError::Generic(format!("Failed to convert bt_unwind_rows map: {e}"))
         })?;
         let populate_started_at = Instant::now();
-        for (row_index, row) in rows.iter().copied().enumerate() {
-            array.set(row_index as u32, &row, 0).map_err(|e| {
-                LoaderError::Generic(format!("Failed to set unwind row {row_index}: {e}"))
-            })?;
-        }
+        write_unwind_rows(&mut array, 0, rows)?;
         self.backtrace_unwind_row_count = self.backtrace_unwind_row_count.max(rows.len() as u32);
         info!(
             rows = rows.len(),
@@ -1711,12 +1802,7 @@ impl GhostScopeLoader {
             ))
         })?;
 
-        for (offset, row) in retained_rows.iter().copied().enumerate() {
-            let row_index = start + offset as u32;
-            array.set(row_index, &row, 0).map_err(|e| {
-                LoaderError::Generic(format!("Failed to append unwind row {row_index}: {e}"))
-            })?;
-        }
+        write_unwind_rows(&mut array, start, retained_rows)?;
 
         let range = BacktraceModuleRowRange {
             row_start: start,
@@ -1792,6 +1878,27 @@ impl GhostScopeLoader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unwind_rows_replay_the_entire_incomplete_batch_and_tail() {
+        let rows = vec![BacktraceUnwindRow::default(); 2051];
+        for incomplete in [None, Some(17)] {
+            let mut calls = 0;
+            let (start, remaining) = batch_unwind_rows(7, &rows, |keys, batch| {
+                assert_eq!(keys.len(), batch.len());
+                assert_eq!(keys[0], 7 + 1024 * calls);
+                calls += 1;
+                if calls == 1 {
+                    Some(1024)
+                } else {
+                    incomplete
+                }
+            });
+            assert_eq!(calls, 2);
+            assert_eq!(start, 1031);
+            assert!(std::ptr::eq(remaining, &rows[1024..]));
+        }
+    }
 
     #[test]
     fn perf_drain_shares_batch_before_draining_surplus() {

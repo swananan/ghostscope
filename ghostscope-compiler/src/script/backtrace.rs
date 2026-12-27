@@ -5,6 +5,8 @@ use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
 pub struct BacktraceConfig {
+    /// Whether offline preparation must build display tables for this probe.
+    pub needs_symbol_preparation: bool,
     pub rows: UnwindRows,
     pub tail_call_program: Option<BacktraceTailCallProgram>,
 }

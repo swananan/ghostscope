@@ -43,6 +43,27 @@ class StartupTests(unittest.TestCase):
             self.assertEqual(modes["cache"][:-2], modes["script"][:-1])
             self.assertEqual(modes["bundle"], ["run-bundle", str(self.root / f"{workload}.gsb")])
 
+    def test_bundle_timings_are_opt_in_and_summarized_per_phase(self):
+        self.args.bundle_timings = True
+        self.args.warmups = 0
+
+        def run(target, binary, workload, args, root, *, observer_args=None):
+            if observer_args == ["cache"]:
+                os.utime(self.entry)
+            return {"target_sink": 1, "missing_events": 0, "ready_peak_rss_kib": 9,
+                    "attach_latency_ns": 10, "diagnostic_tail": ['Bundle timings (us): {"cfi":42}']}
+
+        with patch.object(bench.perf, "run_once", side_effect=run):
+            samples = bench.measure(self.binary, self.target, self.args, self.entry, self.commands)
+        for modes in samples.values():
+            self.assertNotIn("timings_us", modes["script"][0])
+            self.assertEqual(modes["bundle"][0]["timings_us"], {"cfi": 42})
+        cost = {"elapsed_ns": 10, "bytes": 10}
+        prep = {"cache": cost, "bundles": dict.fromkeys(bench.WORKLOADS, cost)}
+        report = bench.markdown({"config": vars(self.args), "environment": {"target_bytes": 12},
+                                 "preparation": prep, "workloads": bench.summarize(samples, prep)})
+        self.assertIn("| cfi | 42.0 | 42.0 |", report)
+
     def test_native_index_does_not_count_as_an_analysis_cache(self):
         with patch.object(bench.hot, "run_checked") as run:
             run.return_value.stdout = "Native DWARF index available"

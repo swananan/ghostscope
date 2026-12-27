@@ -295,6 +295,8 @@ pub struct BacktraceTailCallState {
     pub error_code: u16,
     pub next_slot: u8,
     pub current_rbp_available: u8,
+    /// Slot zero holds the event status to use if any tail step fails a stack read.
+    pub read_failure_status: u8,
 }
 
 pub const BACKTRACE_TAIL_STATE_CURRENT_IP_OFFSET: usize =
@@ -504,5 +506,9 @@ mod tests {
         assert_eq!(BACKTRACE_TAIL_STATE_ERROR_CODE_OFFSET, 54);
         assert_eq!(BACKTRACE_TAIL_STATE_NEXT_SLOT_OFFSET, 56);
         assert_eq!(BACKTRACE_TAIL_STATE_CURRENT_RBP_AVAILABLE_OFFSET, 57);
+        assert_eq!(
+            std::mem::offset_of!(BacktraceTailCallState, read_failure_status),
+            58
+        );
     }
 }

@@ -47,7 +47,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         &mut self,
         statements: &[Statement],
     ) -> std::result::Result<Option<crate::script::BacktraceConfig>, crate::CompileError> {
-        if !statements_have_backtrace(statements) {
+        let usage = backtrace_usage(statements);
+        if usage.count == 0 {
             return Ok(None);
         }
         let ranges = self
@@ -56,6 +57,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map(|entry| (entry.cookie, entry.range))
             .collect();
         Ok(Some(crate::script::BacktraceConfig {
+            needs_symbol_preparation: usage.needs_symbols,
             rows: crate::script::UnwindRows::new(
                 std::mem::take(&mut self.backtrace_unwind_rows),
                 ranges,
@@ -80,7 +82,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             tail_call_slots: 1,
             ..PreparedBacktraceUnwindRows::default()
         };
-        if !statements_have_backtrace(statements) {
+        if backtrace_usage(statements).count == 0 {
             return prepared;
         }
 
@@ -131,7 +133,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         if depth <= BPF_INLINE_BACKTRACE_FRAME_LIMIT {
             return 1;
         }
-        count_backtrace_statements(statements).clamp(1, u8::MAX as usize) as u8
+        backtrace_usage(statements).count.clamp(1, u8::MAX as usize) as u8
     }
 
     fn runtime_backtrace_unwind_plan(
@@ -263,13 +265,37 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         &self,
         statements: &[Statement],
     ) -> bool {
-        statements_have_backtrace(statements)
+        backtrace_usage(statements).count > 0
             && self.backtrace_tail_calls_supported()
             && self.backtrace_tail_call_required(
                 self.compile_options
                     .backtrace_depth
                     .clamp(1, crate::MAX_BACKTRACE_DEPTH),
             )
+    }
+
+    // The verifier checks every unrolled copy of the CFI and module searches.
+    // With one backtrace we can spend the entire tail-call budget on it. Multiple
+    // statements share the budget, so retain their original prefix and step size.
+    pub(super) fn tail_call_layout(&self, depth: u8) -> (u8, u8) {
+        if self.compile_options.compact_backtrace && self.backtrace_tail_call_slots == 1 {
+            // Only the probe frame and its statically recovered caller need
+            // to be in the entry program. All remaining frames use runtime CFI.
+            let remaining = depth.saturating_sub(2);
+            return (
+                2,
+                remaining
+                    .div_ceil(BPF_BACKTRACE_MAX_STEP_INVOCATIONS)
+                    .max(1),
+            );
+        }
+        // ARM64 also tracks the link register, which increases verifier states.
+        let prefix = if TargetArch::current() == TargetArch::Aarch64 {
+            2
+        } else {
+            BPF_INLINE_BACKTRACE_FRAME_LIMIT
+        };
+        (prefix, BPF_BACKTRACE_FRAMES_PER_TAIL_CALL)
     }
 
     fn backtrace_tail_call_required(&self, depth: u8) -> bool {
@@ -287,33 +313,39 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     }
 }
 
-fn statements_have_backtrace(statements: &[Statement]) -> bool {
-    count_backtrace_statements(statements) > 0
+#[derive(Default)]
+struct BacktraceUsage {
+    count: usize,
+    needs_symbols: bool,
 }
 
-fn count_backtrace_statements(statements: &[Statement]) -> usize {
-    statements.iter().map(count_statement_backtraces).sum()
-}
-
-fn count_statement_backtraces(statement: &Statement) -> usize {
-    match statement {
-        Statement::Backtrace(_) => 1,
-        Statement::TracePoint { body, .. } | Statement::Block(body) => {
-            count_backtrace_statements(body)
+fn backtrace_usage(statements: &[Statement]) -> BacktraceUsage {
+    fn visit(statements: &[Statement], usage: &mut BacktraceUsage) {
+        for statement in statements {
+            match statement {
+                Statement::Backtrace(bt) => {
+                    usage.count += 1;
+                    usage.needs_symbols |= !bt.raw;
+                }
+                Statement::TracePoint { body, .. } | Statement::Block(body) => visit(body, usage),
+                Statement::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit(then_body, usage);
+                    if let Some(otherwise) = else_body.as_deref() {
+                        visit(std::slice::from_ref(otherwise), usage);
+                    }
+                }
+                _ => {}
+            }
         }
-        Statement::If {
-            then_body,
-            else_body,
-            ..
-        } => {
-            count_backtrace_statements(then_body)
-                + else_body
-                    .as_deref()
-                    .map(count_statement_backtraces)
-                    .unwrap_or(0)
-        }
-        _ => 0,
     }
+
+    let mut usage = BacktraceUsage::default();
+    visit(statements, &mut usage);
+    usage
 }
 
 fn backtrace_flags(stmt: &BacktraceStatement) -> u8 {
@@ -336,9 +368,12 @@ mod tests {
     use crate::ebpf::context::CompileTimeContext;
 
     #[test]
-    fn count_backtrace_statements_walks_nested_control_flow() {
-        let bt = Statement::Backtrace(BacktraceStatement::default());
-        let program = vec![
+    fn backtrace_usage_walks_nested_control_flow() {
+        let bt = Statement::Backtrace(BacktraceStatement {
+            raw: true,
+            ..Default::default()
+        });
+        let mut program = vec![
             Statement::Block(vec![bt.clone()]),
             Statement::If {
                 condition: crate::script::Expr::Bool(true),
@@ -347,8 +382,39 @@ mod tests {
             },
         ];
 
-        assert_eq!(count_backtrace_statements(&program), 3);
-        assert!(statements_have_backtrace(&program));
+        let usage = backtrace_usage(&program);
+        assert_eq!(usage.count, 3);
+        assert!(!usage.needs_symbols);
+
+        program.push(Statement::If {
+            condition: crate::script::Expr::Bool(false),
+            then_body: vec![],
+            else_body: Some(Box::new(
+                Statement::Backtrace(BacktraceStatement::default()),
+            )),
+        });
+        assert!(backtrace_usage(&program).needs_symbols);
+    }
+
+    #[test]
+    fn compact_steps_cover_the_requested_depth_within_the_tail_call_budget() {
+        let context = inkwell::context::Context::create();
+        let options = crate::CompileOptions {
+            compact_backtrace: true,
+            ..Default::default()
+        };
+        let mut ctx = EbpfContext::new(&context, "compact_bt", Some(0), &options).unwrap();
+        assert_eq!(ctx.tail_call_layout(8), (2, 1));
+        for depth in BPF_INLINE_BACKTRACE_FRAME_LIMIT + 1..=crate::MAX_BACKTRACE_DEPTH {
+            let (prefix, step) = ctx.tail_call_layout(depth);
+            assert!((depth - prefix).div_ceil(step) <= BPF_BACKTRACE_MAX_STEP_INVOCATIONS);
+            assert!(step <= BPF_BACKTRACE_FRAMES_PER_TAIL_CALL);
+        }
+        ctx.backtrace_tail_call_slots = 2;
+        assert_eq!(
+            ctx.tail_call_layout(8).1,
+            BPF_BACKTRACE_FRAMES_PER_TAIL_CALL
+        );
     }
 
     #[test]

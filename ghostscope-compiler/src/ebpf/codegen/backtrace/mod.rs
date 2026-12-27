@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn tail_step_reports_read_errors_without_updating_event_status() {
+    fn tail_step_propagates_stack_read_failures_to_end_instruction() {
         let context = inkwell::context::Context::create();
         let mut ctx = EbpfContext::new(
             &context,
@@ -304,10 +304,8 @@ mod tests {
         let ir = ctx.module.print_to_string().to_string();
         assert!(ir.contains("bt_ra_error_code") && ir.contains("bt_rbp_error_code"));
         assert!(ir.contains("bt_step_stop_error"));
-        assert!(
-            !ir.contains("_gs_any_fail"),
-            "the event status was finalized before the tail call"
-        );
+        assert!(ir.contains("bt_step_read_failed") && ir.contains("bt_status_in_bounds"));
+        assert!(ir.contains("bt_step_failure_status") && ir.contains("bt_end_status_ptr"));
     }
 
     #[test]

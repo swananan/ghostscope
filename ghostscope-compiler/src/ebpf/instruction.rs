@@ -7,7 +7,7 @@ use super::context::{CodeGenError, EbpfContext, Result};
 use ghostscope_protocol::trace_event::{EndInstructionData, TraceEventHeader, TraceEventMessage};
 use ghostscope_protocol::{consts, InstructionType};
 use inkwell::basic_block::BasicBlock;
-use inkwell::values::{FunctionValue, PointerValue};
+use inkwell::values::{FunctionValue, IntValue, PointerValue};
 use inkwell::AddressSpace;
 use tracing::info;
 
@@ -552,7 +552,11 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     }
 
     /// Write EndInstruction as final segment into the accumulation buffer.
-    pub(crate) fn write_end_instruction(&mut self, total_instructions: u16) -> Result<()> {
+    /// Return the status to apply if a later backtrace step fails a read.
+    pub(crate) fn write_end_instruction(
+        &mut self,
+        total_instructions: u16,
+    ) -> Result<IntValue<'ctx>> {
         info!(
             "Writing EndInstruction segment with {} total instructions",
             total_instructions
@@ -693,42 +697,26 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .build_int_compare(inkwell::IntPredicate::NE, any_succ_val, zero, "is_succ")
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to cmp any_succ: {e}")))?;
 
-        // status = if is_fail && !is_succ => 2
-        //        else if is_fail && is_succ => 1
-        //        else 0
-        let not_succ = self
+        // A read failure is partial if any variable succeeded, otherwise complete.
+        let failure_status = self
             .builder
-            .build_not(is_succ, "not_succ")
-            .map_err(|e| CodeGenError::LLVMError(format!("Failed to build not: {e}")))?;
-        let only_fail = self
-            .builder
-            .build_and(is_fail, not_succ, "only_fail")
-            .map_err(|e| CodeGenError::LLVMError(format!("Failed to build and: {e}")))?;
-        let both = self
-            .builder
-            .build_and(is_fail, is_succ, "both")
-            .map_err(|e| CodeGenError::LLVMError(format!("Failed to build and: {e}")))?;
-
-        let two = self.context.i8_type().const_int(2, false);
-        let one = self.context.i8_type().const_int(1, false);
-        let sel1 = self
-            .builder
-            .build_select(only_fail, two, zero, "status_sel1")
-            .map_err(|e| CodeGenError::LLVMError(format!("Failed to build select: {e}")))?
+            .build_select(
+                is_succ,
+                self.context.i8_type().const_int(1, false),
+                self.context.i8_type().const_int(2, false),
+                "failure_status",
+            )
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?
             .into_int_value();
-        let sel2 = self
+        let status = self
             .builder
-            .build_select(both, one, sel1, "status_sel2")
-            .map_err(|e| CodeGenError::LLVMError(format!("Failed to build select: {e}")))?
-            .into_int_value();
-
+            .build_select(is_fail, failure_status, zero, "execution_status")
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
         self.builder
-            .build_store(status_ptr, sel2)
+            .build_store(status_ptr, status)
             .map_err(|e| CodeGenError::LLVMError(format!("Failed to store status: {e}")))?;
 
-        // Already accumulated in per-CPU buffer; no extra copy needed
-
-        Ok(())
+        Ok(failure_status)
     }
 
     /// Send EndInstruction and immediately output the accumulated event.

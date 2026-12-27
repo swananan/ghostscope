@@ -30,8 +30,8 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
         // Step 4: Write EndInstruction and either emit immediately or hand off
         // emission to the bt tail-call finalizer.
-        self.write_end_instruction(instruction_count)?;
-        self.finish_event_after_instructions()?;
+        let failure_status = self.write_end_instruction(instruction_count)?;
+        self.finish_event_after_instructions(failure_status)?;
         info!(
             "Sent EndInstruction with {} total instructions",
             instruction_count

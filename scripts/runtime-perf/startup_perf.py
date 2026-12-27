@@ -73,7 +73,7 @@ def prepare(binary: Path, target: Path, args: argparse.Namespace) -> tuple[dict,
         commands[workload] = {
             "script": [*normal, "--no-analysis-cache"],
             "cache": [*normal, *cache_args],
-            "bundle": ["run-bundle", str(bundle)],
+            "bundle": ["run-bundle", str(bundle)] + (["--startup-timings"] if args.bundle_timings else []),
         }
     return preparation, entry, commands
 
@@ -96,6 +96,12 @@ def measure(binary: Path, target: Path, args: argparse.Namespace, entry: Path, c
             raise hot.BenchmarkError(f"{workload}/{mode}: invalid checksum or missing events")
         if not run["ready_peak_rss_kib"]:
             raise hot.BenchmarkError("missing observer peak RSS at readiness")
+        if mode == "bundle" and args.bundle_timings:
+            prefix = "Bundle timings (us): "
+            line = next((line for line in run["diagnostic_tail"] if line.startswith(prefix)), None)
+            if line is None:
+                raise hot.BenchmarkError("missing bundle startup timings")
+            run["timings_us"] = json.loads(line.removeprefix(prefix))
         return run
 
     if not args.warmups:
@@ -169,6 +175,13 @@ def markdown(results: dict) -> str:
         "Each artifact was prepared once. Both workloads share the cache. Each bundle contains one script.",
         "Break-even uses the preparation cost divided by median savings over script, rounded up.",
     ]
+    if cfg.get("bundle_timings"):
+        lines += ["", "### Bundle phases (median µs)", "",
+                  "| Phase | " + " | ".join(WORKLOADS) + " |", "|---|" + "---:|" * len(WORKLOADS)]
+        samples = [results["workloads"][w]["bundle"]["runs"] for w in WORKLOADS]
+        for phase in samples[0][0]["timings_us"]:
+            values = [statistics.median(r["timings_us"][phase] for r in runs) for runs in samples]
+            lines.append(f"| {phase} | " + " | ".join(f"{value:,.1f}" for value in values) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -176,6 +189,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR", hot.repo_root() / "target"))
     parser.add_argument("--ghostscope-bin", type=Path)
+    parser.add_argument("--bundle-timings", action="store_true", help="collect run-bundle phase timings")
     parser.add_argument("--build-profile", choices=["debug", "release", "unspecified"], default="unspecified")
     parser.add_argument("--corpus", choices=["tiny", "small", "medium"], default="small")
     parser.add_argument("--repetitions", type=perf.positive_int, default=20)
@@ -213,7 +227,7 @@ def main(argv=None):
         results = {
             "schema_version": 1,
             "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "config": {key: getattr(args, key) for key in ("build_profile", "corpus", "repetitions", "warmups")},
+            "config": {key: getattr(args, key) for key in ("build_profile", "corpus", "repetitions", "warmups", "bundle_timings")},
             "environment": {
                 "kernel": platform.release(), "cpu_model": hot.cpu_model_name(), "cpus": cpus,
                 "binary": str(binary), "binary_sha256": perf.sha256(binary),

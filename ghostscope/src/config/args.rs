@@ -96,6 +96,9 @@ pub struct RunBundleArgs {
     pub script_output: ScriptOutputMode,
     #[arg(long)]
     pub no_status: bool,
+    /// Print attachment phase durations in microseconds as JSON on stderr
+    #[arg(long)]
+    pub startup_timings: bool,
     #[arg(long, value_name = "TEXT", hide = true)]
     pub emit_ready_marker: Option<String>,
 }

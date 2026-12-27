@@ -1,5 +1,8 @@
 use super::*;
 
+const READ_FAILURE_STATUS_OFFSET: usize =
+    std::mem::offset_of!(crate::BacktraceTailCallState, read_failure_status);
+
 impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
     pub(super) fn generate_tail_call_backtrace_instruction(
         &mut self,
@@ -251,7 +254,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         } else {
             BacktraceStatus::ReadError
         };
-        let status = self.status_or_offsets_unavailable(status, offsets_found)?;
+        let status = self.status_or_offsets_unavailable(status, frame_module.found)?;
         self.store_u8_value(
             inst_buffer,
             data_base + BACKTRACE_DATA_STATUS_OFFSET,
@@ -288,15 +291,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             return Ok(());
         }
 
-        // ARM64 recovery also tracks the availability of the link register.
-        // Repeating runtime row lookups in conditional bt slots multiplies
-        // verifier states. Recover the interrupted frame here, then leave
-        // further lookups to the shared continuation program.
-        let prefix_limit = if TargetArch::current() == TargetArch::Aarch64 {
-            2
-        } else {
-            BPF_INLINE_BACKTRACE_FRAME_LIMIT
-        };
+        let (prefix_limit, _) = self.tail_call_layout(depth);
         let prefix_depth = depth.min(prefix_limit);
         for frame_index in 2..prefix_depth {
             let current_ip = self.load_i64(ip_ptr, "bt_tail_prefix_lookup_ip")?;
@@ -420,7 +415,7 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             } else {
                 BacktraceStatus::ReadError
             };
-            let status = self.status_or_offsets_unavailable(status, current_module_found)?;
+            let status = self.status_or_offsets_unavailable(status, frame_module.found)?;
             self.store_u8_value(
                 inst_buffer,
                 data_base + BACKTRACE_DATA_STATUS_OFFSET,
@@ -623,7 +618,10 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
         Ok(())
     }
 
-    pub(crate) fn finish_event_after_instructions(&mut self) -> Result<()> {
+    pub(crate) fn finish_event_after_instructions(
+        &mut self,
+        failure_status: IntValue<'ctx>,
+    ) -> Result<()> {
         let Some(plan) = self.pending_backtrace_tail_call.clone() else {
             return self.emit_accumulated_event_output_from_stack_offset();
         };
@@ -696,6 +694,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
 
         self.builder.position_at_end(active_state_ok_block);
+        // All backtraces in the event share the entry program's success flags.
+        self.store_u8_value(
+            state0_ptr,
+            READ_FAILURE_STATUS_OFFSET,
+            failure_status,
+            "bt_tail_read_failure_status",
+        )?;
         let event_size = self
             .builder
             .build_load(
@@ -834,10 +839,17 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
         let inst_buffer =
             self.dynamic_byte_gep(accum_buffer, inst_offset_i64, "bt_step_inst_buffer")?;
-        // The entry program already wrote EndInstruction. Keep errors in the
-        // backtrace payload without carrying an unused failure flag across frames.
+        // A failed RA or FP read always stops the step. Initialize the scratch
+        // code for paths that stop before attempting the first recovery.
         let scratch = self.allocate_backtrace_scratch(ReadFailureScope::Local)?;
-        for _ in 0..BPF_BACKTRACE_FRAMES_PER_TAIL_CALL {
+        self.builder
+            .build_store(
+                scratch.next_error_code_ptr,
+                self.context.i16_type().const_zero(),
+            )
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        let (_, frames_per_step) = self.tail_call_layout(plan.depth);
+        for _ in 0..frames_per_step {
             self.generate_backtrace_tail_call_step_iteration(
                 plan.depth,
                 state_ptr,
@@ -909,6 +921,13 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
             .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
 
         self.builder.position_at_end(finalize_block);
+        self.propagate_tail_read_failure(
+            scratch.next_error_code_ptr,
+            state0_ptr,
+            accum_buffer,
+            event_size,
+            return_block,
+        )?;
         let next_slot = self.load_row_i8(
             state_ptr,
             crate::BACKTRACE_TAIL_STATE_NEXT_SLOT_OFFSET,
@@ -1010,6 +1029,85 @@ impl<'ctx, 'dw> EbpfContext<'ctx, 'dw> {
 
         self.builder.position_at_end(return_block);
         self.build_return_zero()
+    }
+
+    fn propagate_tail_read_failure(
+        &self,
+        error_code_ptr: PointerValue<'ctx>,
+        state0_ptr: PointerValue<'ctx>,
+        accum_buffer: PointerValue<'ctx>,
+        event_size: IntValue<'ctx>,
+        return_block: BasicBlock<'ctx>,
+    ) -> Result<()> {
+        let current_fn = self.current_function("propagate backtrace read failure")?;
+        // Only actual stack read failures set the scratch code. Missing CFI,
+        // invalid frame shapes and natural stops must not change event status.
+        let read_error = self.load_i16(error_code_ptr, "bt_step_read_error")?;
+        let failed = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::NE,
+                read_error,
+                self.context.i16_type().const_zero(),
+                "bt_step_read_failed",
+            )
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        let failure_block = self
+            .context
+            .append_basic_block(current_fn, "bt_step_read_failure");
+        let next_block = self
+            .context
+            .append_basic_block(current_fn, "bt_step_next_slot");
+        self.builder
+            .build_conditional_branch(failed, failure_block, next_block)
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        self.builder.position_at_end(failure_block);
+        // EndInstruction is the last segment. Bound the computed byte offset
+        // independently because event_size was reloaded from a map.
+        let status_from_end = std::mem::size_of::<EndInstructionData>()
+            - ghostscope_protocol::END_INSTRUCTION_EXECUTION_STATUS_OFFSET;
+        let index = self
+            .builder
+            .build_int_sub(
+                event_size,
+                self.context
+                    .i32_type()
+                    .const_int(status_from_end as u64, false),
+                "bt_status_index",
+            )
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        let in_bounds = self
+            .builder
+            .build_int_compare(
+                inkwell::IntPredicate::ULT,
+                index,
+                self.context
+                    .i32_type()
+                    .const_int(self.compile_options.max_trace_event_size as u64, false),
+                "bt_status_in_bounds",
+            )
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        let store_block = self
+            .context
+            .append_basic_block(current_fn, "bt_step_store_failure");
+        self.builder
+            .build_conditional_branch(in_bounds, store_block, return_block)
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        self.builder.position_at_end(store_block);
+        let status = self.load_row_i8(
+            state0_ptr,
+            READ_FAILURE_STATUS_OFFSET,
+            "bt_step_failure_status",
+        )?;
+        let status_ptr = self.dynamic_byte_gep(accum_buffer, index, "bt_end_status")?;
+        self.builder
+            .build_store(status_ptr, status)
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        self.builder
+            .build_unconditional_branch(next_block)
+            .map_err(|e| CodeGenError::LLVMError(e.to_string()))?;
+        self.builder.position_at_end(next_block);
+        Ok(())
     }
 
     pub(super) fn generate_backtrace_tail_call_step_iteration(
