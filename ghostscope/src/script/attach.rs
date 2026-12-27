@@ -311,7 +311,7 @@ pub(super) async fn register_attached_trace(
             script_content: script.to_string(),
             pc: config.function_address,
             binary_path: config.binary_path.clone(),
-            target_display: target_display.clone(),
+            target_display,
             pid_context: crate::trace::instance::TracePidContext {
                 attach_pid: session.attach_pid(),
                 host_pid: session.host_pid(),
@@ -319,12 +319,7 @@ pub(super) async fn register_attached_trace(
             },
             loader: Some(loader),
             supports_backtrace_runtime_updates: config.backtrace.is_some(),
-            ebpf_function_name: format!(
-                "gs_{}_{}_{}",
-                session.host_pid().unwrap_or(0),
-                target_display,
-                config.assigned_trace_id
-            ),
+            ebpf_function_name: config.ebpf_function_name.clone(),
             address_global_index: config.resolved_address_index,
             value_diagnostics: config.trace_context.resolved_value_diagnostics(),
         })
