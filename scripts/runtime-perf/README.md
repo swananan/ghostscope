@@ -62,6 +62,73 @@ Optional environment overrides passed by the test:
 | `MAX_SLOWDOWN_PCT`, `MAX_RSS_PCT`, `MAX_LOSS_PP` | Regression thresholds |
 | `TARGET_CPU`, `OBSERVER_CPU` | Optional logical CPU IDs for the target and GhostScope |
 
+## Prepared bundle startup
+
+Run the separate manual benchmark on a quiet Linux x86_64 host with the
+prerequisites above, Python 3.10+, a C compiler, RingBuf, process-scoped
+multi-uprobes and `bpf_get_ns_current_pid_tgid`. The default test suite skips
+the measurements. To measure a release build from the repository root, run
+
+```bash
+cargo build --release -p ghostscope --all-features
+cargo test --release -p ghostscope-e2e-tests --all-features \
+  --test manual_runtime_performance_baseline --no-run
+sudo -E env \
+  GHOSTSCOPE_RUNTIME_BENCH_BIN="$PWD/target/release/ghostscope" \
+  GHOSTSCOPE_RUNTIME_BENCH_PROFILE=release \
+  GHOSTSCOPE_RUNTIME_BENCH_OUTPUT_JSON=/tmp/startup.json \
+  GHOSTSCOPE_RUNTIME_BENCH_OUTPUT_MARKDOWN=/tmp/startup.md \
+  "$(command -v cargo)" test --release -p ghostscope-e2e-tests --all-features \
+  --test manual_runtime_performance_baseline manual_bundle_startup_performance -- --nocapture
+```
+
+The same `REPETITIONS`, `WARMUPS`, `TARGET_CPU` and `OBSERVER_CPU` overrides
+apply. Set `GHOSTSCOPE_RUNTIME_BENCH_CORPUS` to select the target size.
+
+| Corpus | Extra DWARF from the [parse stress generator](../dwarf-perf/generate_parse_stress.py) |
+|---|---|
+| `tiny` | None, only the runtime fixture |
+| `small` (default) | Four extra compilation units with eight helpers each |
+| `medium` | Sixteen extra compilation units with 32 helpers each |
+
+All three modes trace the same function in a fresh PID for each sample.
+The two scripts print a single sequence number, with or without `bt full`
+at depth eight. Extra compilation units add debug information without
+changing the call chain. The benchmark rotates mode order and alternates
+workload order. It discards one warmup per row and keeps 20 samples by
+default. The OS page cache stays warm. The harness does not flush it.
+
+- **Script** disables the analysis cache and compiles on every launch.
+- **Cache** uses one isolated `--prepare` entry shared by both scripts. The last
+  warmup for each script ages the entry and checks that a cache hit refreshed
+  its modification time. With zero warmups this check runs separately before
+  sampling. Timed launches use normal cache recency throttling. The temporary
+  filesystem must support modification updates.
+- **Bundle** prepares one standalone artifact per script with analysis caching
+  disabled and reuses it with `run-bundle -p`. Preparation includes saving the
+  backtrace display metadata when requested.
+
+Ready latency starts immediately before launching the pinned observer and
+ends when the reader receives the post-attach marker. P50 is the median and
+P95 uses nearest rank. Peak RSS is the median observer `VmHWM` at readiness.
+Only then does the target run. Each sample must deliver exactly one valid
+event, match the untraced checksum and, for backtraces, show `runtime_layer_3`.
+The JSON includes individual runs and the Markdown summarizes them.
+
+Preparation measures one fresh command per artifact, including process launch
+and file publication. Sizes are logical file bytes. Break-even estimates the
+number of attaches for one script needed to recover the full preparation cost,
+using `ceil(prepare time / (script P50 - mode P50))`. When the measured savings
+are zero or negative the report shows `never`. Small differences can be noise.
+The cache cost can also be shared across scripts. No timing threshold gates CI.
+
+For a longer preparation timeout, invoke the harness directly with
+`sudo python3 scripts/runtime-perf/startup_perf.py --build-profile release --corpus medium --prepare-timeout 1200`.
+The defaults allow 600 seconds per preparation and 120 seconds per attach.
+The `medium` backtrace bundle can approach the [64 MiB limit](../../docs/prepared-traces.md)
+or exceed it with different compiler output. If preparation fails, the benchmark
+reports the error and stops instead of substituting a smaller target.
+
 ## Measurement contract
 
 - **Target elapsed time** comes from the fixture's monotonic clock. The target
