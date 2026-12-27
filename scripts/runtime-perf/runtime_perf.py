@@ -44,6 +44,7 @@ class OutputCollector:
     def __init__(self, process: subprocess.Popen, iterations: int):
         self.iterations = iterations
         self.ready = threading.Event()
+        self.ready_ns = None
         self.seen: set[int] = set()
         self.duplicates = 0
         self.invalid_events = 0
@@ -70,7 +71,8 @@ class OutputCollector:
                 self.stdout_bytes += len(line.encode("utf-8"))
                 self.last_output = time.monotonic()
                 text = line.strip()
-                if text == READY_MARKER:
+                if text == READY_MARKER and self.ready_ns is None:
+                    self.ready_ns = time.monotonic_ns()
                     self.ready.set()
                 if text.startswith(EVENT_PREFIX):
                     match = EVENT_RE.fullmatch(text)
@@ -160,29 +162,36 @@ def wait_until_ready(process: subprocess.Popen, output: OutputCollector, timeout
             raise hot.BenchmarkError("observer failed to become ready\n" + output.diagnostics())
 
 
+def script_args(target: Path, script: Path, config: Path) -> list[str]:
+    return [
+        "-t", str(target), "--config", str(config), "--no-log",
+        "--no-save-llvm-ir", "--no-save-ast", "--no-save-ebpf",
+        "--debuginfod", "off", "--script-file", str(script),
+        "--backtrace-depth", "8", "--no-backtrace-runtime-modules",
+    ]
+
+
 def run_once(target_bin: Path, ghostscope_bin: Path | None, workload: str,
-             args: argparse.Namespace, workdir: Path) -> dict:
+             args: argparse.Namespace, workdir: Path, *, observer_args: list[str] | None = None) -> dict:
     target = observer = None
     sampler = output = None
     try:
         target, pid = hot.start_target(target_bin, args.iterations, args.inner_work)
         if args.target_cpu is not None:
             os.sched_setaffinity(pid, {args.target_cpu})
-        attach_ns = None
+        attach_ns = ready_peak = None
         if ghostscope_bin is not None:
-            script_path = workdir / "trace.gs"
-            script_path.write_text(SCRIPTS[workload] + "\n")
-            config_path = workdir / "config.toml"
-            # An explicit empty config uses project defaults rather than local user settings.
-            config_path.write_text("")
+            if observer_args is None:
+                script_path = workdir / "trace.gs"
+                script_path.write_text(SCRIPTS[workload] + "\n")
+                config_path = workdir / "config.toml"
+                # An explicit empty config uses project defaults rather than local user settings.
+                config_path.write_text("")
+                observer_args = script_args(target_bin, script_path, config_path)
+                observer_args.extend(["--script-output-events-per-sec", "0"])
             command = [
-                str(ghostscope_bin), "-t", str(target_bin), "-p", str(pid),
-                "--config", str(config_path), "--no-log", "--no-status",
-                "--no-save-llvm-ir", "--no-save-ast", "--no-save-ebpf",
-                "--debuginfod", "off", "--script-file", str(script_path),
-                "--script-output", "plain", "--script-output-events-per-sec", "0",
-                "--backtrace-depth", "8", "--no-backtrace-runtime-modules",
-                "--emit-ready-marker", READY_MARKER,
+                str(ghostscope_bin), *observer_args, "-p", str(pid),
+                "--no-status", "--script-output", "plain", "--emit-ready-marker", READY_MARKER,
             ]
             if args.observer_cpu is not None:
                 # Apply affinity before Rust creates its runtime threads.
@@ -195,7 +204,8 @@ def run_once(target_bin: Path, ghostscope_bin: Path | None, workload: str,
             output = OutputCollector(observer, args.iterations)
             sampler = MemorySampler(observer.pid)
             wait_until_ready(observer, output, args.ready_timeout)
-            attach_ns = time.monotonic_ns() - started
+            attach_ns = output.ready_ns - started
+            ready_peak = read_memory(observer.pid).get("VmHWM")
 
         target.stdin.write("w")
         target.stdin.flush()
@@ -255,6 +265,7 @@ def run_once(target_bin: Path, ghostscope_bin: Path | None, workload: str,
             "cpu_warmup_ns": int(match[1]),
             "target_sink": result["sink"],
             "attach_latency_ns": attach_ns,
+            "ready_peak_rss_kib": ready_peak,
             "target_peak_rss_kib": target_peak,
             "observer_peak_rss_kib": sampler.peak_kib if sampler else None,
             "observer_steady_peak_rss_kib": sampler.steady_peak_kib if sampler else None,
