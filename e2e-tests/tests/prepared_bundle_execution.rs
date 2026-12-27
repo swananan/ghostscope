@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 const SCRIPT: &str = r#"trace bundle_probe { print "BUNDLE value={} global={} pid={} tid={}", value, bundle_global, $pid, $tid; }"#;
@@ -18,8 +19,38 @@ struct Fixture {
     binary: PathBuf,
     debug: PathBuf,
     config: PathBuf,
-    ghostscope: PathBuf,
+    cli_dir: Arc<tempfile::TempDir>,
     diagnostics: bool,
+}
+
+// The build directory may be inaccessible to nobody. Share one executable
+// across concurrent fixtures, outside their writable work directories.
+// A weak reference lets the last fixture clean up even on a test failure.
+fn shared_cli_dir() -> Result<Arc<tempfile::TempDir>> {
+    static CLI: Mutex<Weak<tempfile::TempDir>> = Mutex::new(Weak::new());
+    let mut cached = CLI.lock().expect("CLI fixture lock poisoned");
+    if let Some(directory) = cached.upgrade() {
+        return Ok(directory);
+    }
+
+    let directory = Arc::new(tempfile::tempdir_in("/tmp")?);
+    let (binary_command, args) = SandboxHandle::host().ghostscope_command()?;
+    ensure!(args.is_empty(), "expected a direct host executable");
+    let ghostscope = directory.path().join("ghostscope");
+    // Keep writable executable descriptors out of this multithreaded test
+    // process: another test can fork while fs::copy holds the destination
+    // open, retaining that writer until exec and causing ETXTBSY here.
+    successful(
+        Command::new("cp")
+            .arg("--")
+            .arg(binary_command)
+            .arg(&ghostscope)
+            .output()?,
+    )?;
+    fs::set_permissions(&ghostscope, fs::Permissions::from_mode(0o755))?;
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755))?;
+    *cached = Arc::downgrade(&directory);
+    Ok(directory)
 }
 
 impl Fixture {
@@ -85,26 +116,12 @@ int main(int argc, char **argv) {
         )?;
         let config = directory.path().join("config.toml");
         fs::write(&config, format!("[general]\nenable_logging = false\n[ebpf]\nforce_perf_event_array = {perf}\n[dwarf.debuginfod]\nenabled = \"off\"\n"))?;
-        let (binary_command, args) = SandboxHandle::host().ghostscope_command()?;
-        ensure!(args.is_empty(), "expected a direct host executable");
-        let ghostscope = directory.path().join("ghostscope");
-        // Keep writable executable descriptors out of this multithreaded test
-        // process: another test can fork while fs::copy holds the destination
-        // open, retaining that writer until exec and causing ETXTBSY here.
-        successful(
-            Command::new("cp")
-                .arg("--")
-                .arg(binary_command)
-                .arg(&ghostscope)
-                .output()?,
-        )?;
-        fs::set_permissions(&ghostscope, fs::Permissions::from_mode(0o755))?;
         Ok(Self {
             directory,
             binary,
             debug,
             config,
-            ghostscope,
+            cli_dir: shared_cli_dir()?,
             diagnostics: false,
         })
     }
@@ -118,7 +135,7 @@ int main(int argc, char **argv) {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.ghostscope);
+        let mut command = Command::new(self.cli_dir.path().join("ghostscope"));
         command.current_dir(self.directory.path());
         command
     }
