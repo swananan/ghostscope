@@ -56,6 +56,13 @@ pub struct AddTraceParams {
     pub value_diagnostics: Vec<ghostscope_protocol::ValueDiagnostic>,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct TraceBatchResult {
+    /// Includes traces that were already in the requested state.
+    pub succeeded: usize,
+    pub failures: Vec<(u32, anyhow::Error)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventLossReport {
     pub trace_id: u32,
@@ -259,20 +266,11 @@ impl TraceManager {
 
     /// Enable a specific trace by ID
     pub async fn enable_trace(&mut self, trace_id: u32) -> Result<()> {
-        // Check if this is the first trace being enabled (from 0 to 1)
-        let was_no_active_traces = self.active_trace_count() == 0;
-
-        if let Some(trace) = self.traces.get_mut(&trace_id) {
-            trace.enable().await?;
-
-            if was_no_active_traces {
-                debug!(trace_id, "First trace actor enabled");
-            }
-
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!("Trace {trace_id} not found"))
-        }
+        self.traces
+            .get_mut(&trace_id)
+            .ok_or_else(|| anyhow::anyhow!("Trace {trace_id} not found"))?
+            .enable()
+            .await
     }
 
     /// Disable a specific trace by ID
@@ -288,26 +286,25 @@ impl TraceManager {
         Ok(())
     }
 
-    /// Enable all traces
-    pub async fn enable_all_traces(&mut self) -> Result<()> {
-        let trace_ids: Vec<u32> = self.traces.keys().cloned().collect();
-        for trace_id in trace_ids {
-            if let Err(e) = self.enable_trace(trace_id).await {
-                warn!("Failed to enable trace {}: {}", trace_id, e);
+    /// Attempt every trace even if an earlier actor failed.
+    pub(crate) async fn set_all_traces_enabled(&mut self, enabled: bool) -> TraceBatchResult {
+        let mut batch = TraceBatchResult::default();
+        for trace_id in self.get_all_trace_ids() {
+            let result = if enabled {
+                self.enable_trace(trace_id).await
+            } else {
+                self.disable_trace(trace_id).await
+            };
+            match result {
+                Ok(()) => batch.succeeded += 1,
+                Err(error) => {
+                    warn!(trace_id, enabled, "Failed to change trace state: {error:#}");
+                    batch.failures.push((trace_id, error));
+                }
             }
         }
-        Ok(())
-    }
-
-    /// Disable all traces
-    pub async fn disable_all_traces(&mut self) -> Result<()> {
-        let trace_ids: Vec<u32> = self.traces.keys().cloned().collect();
-        for trace_id in trace_ids {
-            if let Err(e) = self.disable_trace(trace_id).await {
-                warn!("Failed to disable trace {}: {}", trace_id, e);
-            }
-        }
-        Ok(())
+        batch.failures.sort_unstable_by_key(|(id, _)| *id);
+        batch
     }
 
     /// Get a snapshot of a specific trace
@@ -714,6 +711,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn batch_state_changes_report_each_failure_and_keep_successes() {
+        use crate::trace::actor::TraceActorHandle;
+        let mut manager = TraceManager::new();
+        for id in [3, 1, 2] {
+            add_test_trace(&mut manager, id);
+        }
+        for id in [3, 1] {
+            manager.traces.get_mut(&id).unwrap().actor = Some(TraceActorHandle::closed());
+        }
+
+        let (actor, _records) = TraceActorHandle::test_actor();
+        manager.traces.get_mut(&2).unwrap().actor = Some(actor);
+        let batch = manager.set_all_traces_enabled(false).await;
+        assert_eq!(batch.succeeded, 1);
+        assert_eq!(
+            batch.failures.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [1, 3]
+        );
+        assert!(manager.traces[&1].is_enabled);
+        assert!(!manager.traces[&2].is_enabled);
+        assert!(manager.traces[&3].is_enabled);
+
+        assert_eq!(manager.minimum_event_generations[&2], 1);
+
+        // Actors 1 and 3 stopped with a cached enabled flag. Actor 4
+        // stopped while disabled. Only actor 2 can acknowledge enable.
+        manager.add_trace_with_id(test_params(4)).unwrap();
+        manager.traces.get_mut(&4).unwrap().actor = Some(TraceActorHandle::closed());
+        // Repeating the request must still count the live, enabled actor.
+        for _ in 0..2 {
+            let batch = manager.set_all_traces_enabled(true).await;
+            assert_eq!(batch.succeeded, 1);
+            assert_eq!(
+                batch.failures.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                [1, 3, 4]
+            );
+            assert_eq!(manager.active_trace_count(), 1);
+            assert!(manager.traces[&2].is_enabled);
+        }
+    }
+
+    #[tokio::test]
     async fn duplicate_registration_preserves_the_original_trace() {
         let mut manager = TraceManager::new();
         add_test_trace(&mut manager, 7);
@@ -739,12 +778,12 @@ mod tests {
         use crate::trace::actor::TraceActorHandle;
         let mut manager = TraceManager::new();
         add_test_trace(&mut manager, 1);
-        let (old_actor, mut old_records) = TraceActorHandle::recording_backtrace_actor();
+        let (old_actor, mut old_records) = TraceActorHandle::test_actor();
         manager.traces.get_mut(&1).unwrap().actor = Some(old_actor);
         // Loading starts here. All of its original traces disappear before it completes.
         manager.delete_trace(1).await.unwrap();
         add_test_trace(&mut manager, 2);
-        let (replacement, mut records) = TraceActorHandle::recording_backtrace_actor();
+        let (replacement, mut records) = TraceActorHandle::test_actor();
         manager.traces.get_mut(&2).unwrap().actor = Some(replacement);
         let result = manager
             .backtrace_unwind_rows_appender()
@@ -879,9 +918,17 @@ mod tests {
             .await
             .unwrap();
 
-        manager.traces.get_mut(&7).unwrap().is_enabled = false;
-        manager.invalidate_queued_events(7, Some(1));
-        manager.traces.get_mut(&7).unwrap().is_enabled = true;
+        manager.traces.get_mut(&7).unwrap().actor =
+            Some(crate::trace::actor::TraceActorHandle::failing_generation_once());
+        manager.pending_events.push_back(event(7));
+        manager.disable_trace(7).await.unwrap();
+        assert!(manager.pending_events.is_empty());
+        assert_eq!(manager.minimum_event_generations[&7], 1);
+        let error = manager.enable_trace(7).await.unwrap_err();
+        assert!(error.to_string().contains("generation write failure"));
+        assert!(!manager.get_trace_snapshot(7).unwrap().is_enabled);
+        manager.enable_trace(7).await.unwrap();
+        assert!(manager.get_trace_snapshot(7).unwrap().is_enabled);
         manager
             .event_sender
             .send(TraceActorEvent::Events {

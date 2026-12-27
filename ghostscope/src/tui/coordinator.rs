@@ -278,11 +278,11 @@ async fn run_runtime_coordinator(
                         trace_handlers::handle_enable_trace(&mut session, &mut runtime_channels, trace_id).await;
                     }
                     RuntimeCommand::DisableAllTraces => {
-                        trace_handlers::handle_disable_all_traces(&mut session, &mut runtime_channels).await;
+                        trace_handlers::handle_set_all_traces_enabled(&mut session, &mut runtime_channels, false).await;
                         info_handlers::publish_trace_locations(&session, &runtime_channels);
                     }
                     RuntimeCommand::EnableAllTraces => {
-                        trace_handlers::handle_enable_all_traces(&mut session, &mut runtime_channels).await;
+                        trace_handlers::handle_set_all_traces_enabled(&mut session, &mut runtime_channels, true).await;
                         info_handlers::publish_trace_locations(&session, &runtime_channels);
                     }
                     RuntimeCommand::DeleteTrace(trace_id) => {

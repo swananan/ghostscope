@@ -73,16 +73,14 @@ impl TraceInstance {
 
     /// Enable this trace instance
     pub(super) async fn enable(&mut self) -> Result<()> {
-        if self.is_enabled {
-            info!("Trace {} is already enabled", self.trace_id);
-            Ok(())
-        } else if let Some(actor) = &self.actor {
-            actor.enable().await?;
-            self.is_enabled = true;
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!("No trace actor available"))
-        }
+        // Enable is idempotent in the actor. Require its acknowledgement even
+        // when the cached flag is set, since the actor may have stopped.
+        let result = match &self.actor {
+            Some(actor) => actor.enable().await,
+            None => Err(anyhow::anyhow!("No trace actor available")),
+        };
+        self.is_enabled = result.is_ok();
+        result
     }
 
     /// Disable this trace instance
