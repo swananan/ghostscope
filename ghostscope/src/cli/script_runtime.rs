@@ -476,6 +476,17 @@ pub(crate) async fn monitor_cli_session(
                                 Instant::now(),
                             ) {
                                 ScriptOutputRateDecision::Silent => {}
+                                ScriptOutputRateDecision::Render
+                                    if config.script_output_mode == crate::config::ScriptOutputMode::Plain =>
+                                {
+                                    backtrace_renderer.write_plain_event(
+                                        &event,
+                                        session.process_analyzer.as_ref(),
+                                        &process_snapshot,
+                                        session.proc_pid(),
+                                        &mut output,
+                                    );
+                                }
                                 ScriptOutputRateDecision::Render => {
                                     let display_event = backtrace_renderer.render_event_for_tui(
                                         &event,
