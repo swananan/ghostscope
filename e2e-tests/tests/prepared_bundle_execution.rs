@@ -1371,6 +1371,9 @@ __attribute__((noinline)) void partial_probe(void) { asm volatile("nop"); }
 __attribute__((noinline)) void failed_probe(void) { asm volatile("nop"); }
 __attribute__((noinline)) void caller(void) {
     asm volatile(".cfi_offset 16, -1073741824");
+    // Fault in the global before the non-sleepable probe reads it. The print
+    // must succeed so the failed unwind produces a partial execution status.
+    (void)value;
     partial_probe();
     failed_probe();
 }

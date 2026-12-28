@@ -4,8 +4,6 @@ use ghostscope_dwarf::{
 #[cfg(test)]
 use ghostscope_process::ProcessManager;
 use ghostscope_process::ProcessManagerSnapshot;
-#[cfg(test)]
-use ghostscope_protocol::trace_event::backtrace_error_label;
 use ghostscope_protocol::trace_event::{
     BacktraceStatus, BACKTRACE_FLAG_FULL, BACKTRACE_FLAG_INLINE, BACKTRACE_FLAG_RAW,
 };
@@ -16,6 +14,9 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 
 const FRAME_RENDER_CACHE_MAX_ENTRIES: usize = 16_384;
+// Keep at most 16 MiB of plain frame payloads. Long signatures and inline
+// chains still render in full, but never occupy an unbounded cache slot.
+const MAX_PLAIN_FRAME_BYTES: usize = 1024;
 const STATUS_CACHE_MAX_ENTRIES: usize = 4_096;
 
 #[derive(Clone)]
@@ -25,32 +26,17 @@ struct ResolvedFrameModule {
     pc: u64,
 }
 
-#[derive(Clone, Copy)]
-struct FrameRenderInput<'a> {
-    frame: &'a ParsedBacktraceFrame,
-    pc_is_normalized: bool,
-}
-
-impl<'a> FrameRenderInput<'a> {
-    fn new(
-        frame: &'a ParsedBacktraceFrame,
-        status: BacktraceStatus,
-        frame_index: usize,
-        frame_count: usize,
-    ) -> Self {
-        Self {
-            frame,
-            pc_is_normalized: backtrace_frame_pc_is_normalized(status, frame_index, frame_count),
-        }
-    }
+struct FrameContext<'a> {
+    coordinator: &'a ProcessManagerSnapshot,
+    analyzer: Option<&'a DwarfAnalyzer>,
+    pids: &'a [u32],
+    flags: u8,
 }
 
 #[derive(Debug)]
 pub struct BacktraceRenderer {
     prepared_symbols: HashMap<u64, crate::bundle::SymbolTable>,
-    #[cfg(test)]
-    frame_cache: SimpleCache<FrameRenderCacheKey, Vec<String>>,
-    frame_display_cache: SimpleCache<FrameRenderCacheKey, Vec<BacktraceDisplayFrame>>,
+    frame_display_cache: SimpleCache<FrameRenderCacheKey, CachedFrame>,
     status_cache: SimpleCache<StatusCacheKey, BacktraceStatus>,
 }
 
@@ -58,8 +44,6 @@ impl Default for BacktraceRenderer {
     fn default() -> Self {
         Self {
             prepared_symbols: HashMap::new(),
-            #[cfg(test)]
-            frame_cache: SimpleCache::new(FRAME_RENDER_CACHE_MAX_ENTRIES),
             frame_display_cache: SimpleCache::new(FRAME_RENDER_CACHE_MAX_ENTRIES),
             status_cache: SimpleCache::new(STATUS_CACHE_MAX_ENTRIES),
         }
@@ -76,7 +60,6 @@ struct SimpleCache<K, V> {
 impl<K, V> SimpleCache<K, V>
 where
     K: Clone + Eq + Hash,
-    V: Clone,
 {
     fn new(max_entries: usize) -> Self {
         Self {
@@ -86,8 +69,8 @@ where
         }
     }
 
-    fn get(&self, key: &K) -> Option<V> {
-        self.entries.get(key).cloned()
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
     }
 
     fn insert(&mut self, key: K, value: V) {
@@ -154,6 +137,24 @@ struct StatusCacheKey {
     error_code: u16,
 }
 
+// A session uses one output format. Keep just that representation under the
+// existing mapping-aware key, with the same FIFO lifetime in either mode.
+#[derive(Debug)]
+enum CachedFrame {
+    Structured(Vec<BacktraceDisplayFrame>),
+    Plain(Box<[u8]>),
+}
+
+enum RenderOutput<'a, T> {
+    Structured(&'a mut Vec<T>),
+    Plain(&'a mut Vec<u8>),
+}
+
+fn append_line(output: &mut Vec<u8>, line: &str) {
+    output.extend_from_slice(line.as_bytes());
+    output.push(b'\n');
+}
+
 impl BacktraceRenderer {
     pub fn with_prepared_symbols(symbols: HashMap<u64, crate::bundle::SymbolTable>) -> Self {
         Self {
@@ -170,25 +171,13 @@ impl BacktraceRenderer {
         proc_pid_hint: Option<u32>,
     ) -> UiTraceEvent {
         let mut items = Vec::new();
-        let mut text_chunk = Vec::new();
-
-        for instruction in &event.instructions {
-            match instruction {
-                ParsedInstruction::Backtrace { .. } => {
-                    flush_text_chunk(event, &mut text_chunk, &mut items);
-                    let backtrace = self.format_backtrace_display(
-                        instruction,
-                        event.pid,
-                        analyzer,
-                        coordinator,
-                        proc_pid_hint,
-                    );
-                    items.push(TraceDisplayItem::Backtrace(backtrace));
-                }
-                other => text_chunk.push(other.clone()),
-            }
-        }
-        flush_text_chunk(event, &mut text_chunk, &mut items);
+        self.render_event(
+            event,
+            analyzer,
+            coordinator,
+            proc_pid_hint,
+            RenderOutput::Structured(&mut items),
+        );
 
         let execution_status = event.instructions.iter().rev().find_map(|instruction| {
             if let ParsedInstruction::EndInstruction {
@@ -211,162 +200,152 @@ impl BacktraceRenderer {
         }
     }
 
-    #[cfg(test)]
-    pub fn render_event_backtraces(
+    pub(crate) fn write_plain_event(
         &mut self,
         event: &ParsedTraceEvent,
         analyzer: Option<&DwarfAnalyzer>,
         coordinator: &ProcessManagerSnapshot,
         proc_pid_hint: Option<u32>,
-    ) -> ParsedTraceEvent {
-        let mut changed = false;
-        let mut instructions = Vec::with_capacity(event.instructions.len());
-
-        for instruction in &event.instructions {
-            match instruction {
-                ParsedInstruction::Backtrace { .. } => {
-                    changed = true;
-                    for line in self.format_backtrace_instruction(
-                        instruction,
-                        event.pid,
-                        analyzer,
-                        coordinator,
-                        proc_pid_hint,
-                    ) {
-                        instructions.push(ParsedInstruction::PrintString { content: line });
-                    }
-                }
-                other => instructions.push(other.clone()),
-            }
-        }
-
-        if !changed {
-            return event.clone();
-        }
-
-        ParsedTraceEvent {
-            generation: event.generation,
-            trace_id: event.trace_id,
-            timestamp: event.timestamp,
-            pid: event.pid,
-            tid: event.tid,
-            instructions,
-        }
-    }
-
-    #[cfg(test)]
-    fn format_backtrace_instruction(
-        &mut self,
-        instruction: &ParsedInstruction,
-        event_pid: u32,
-        analyzer: Option<&DwarfAnalyzer>,
-        coordinator: &ProcessManagerSnapshot,
-        proc_pid_hint: Option<u32>,
-    ) -> Vec<String> {
-        let ParsedInstruction::Backtrace {
-            requested_depth,
-            flags,
-            status,
-            error_code,
-            frames,
-        } = instruction
-        else {
-            return Vec::new();
-        };
-
-        let pids = candidate_pids(event_pid, proc_pid_hint, coordinator);
-        let display_status = self.display_backtrace_status(
-            *status,
-            *error_code,
-            frames,
+        output: &mut Vec<u8>,
+    ) {
+        self.render_event(
+            event,
             analyzer,
             coordinator,
-            &pids,
+            proc_pid_hint,
+            RenderOutput::Plain(output),
         );
-        let mut lines = vec![format_backtrace_header(
-            display_status,
-            frames.len(),
-            *requested_depth,
-        )];
-
-        for (index, frame) in frames.iter().enumerate() {
-            lines.extend(self.format_frame(
-                index,
-                FrameRenderInput::new(frame, *status, index, frames.len()),
-                *flags,
-                analyzer,
-                coordinator,
-                &pids,
-            ));
-        }
-
-        if display_status != BacktraceStatus::Complete {
-            let suffix = match backtrace_error_label(*error_code) {
-                Some("unknown") => format!(" (code={error_code})"),
-                Some(label) => format!(" ({label}, code={error_code})"),
-                None => String::new(),
-            };
-            lines.push(format!("stopped: {}{}", display_status.label(), suffix));
-        }
-
-        lines
     }
 
-    fn format_backtrace_display(
+    fn render_event(
         &mut self,
-        instruction: &ParsedInstruction,
-        event_pid: u32,
+        event: &ParsedTraceEvent,
         analyzer: Option<&DwarfAnalyzer>,
         coordinator: &ProcessManagerSnapshot,
         proc_pid_hint: Option<u32>,
-    ) -> BacktraceDisplay {
-        let ParsedInstruction::Backtrace {
-            requested_depth,
-            flags,
-            status,
-            error_code,
-            frames,
-        } = instruction
-        else {
-            return BacktraceDisplay {
-                requested_depth: 0,
-                physical_frame_count: 0,
-                status: BacktraceStatus::InternalError,
-                error_code: 0,
-                raw: false,
+        mut output: RenderOutput<'_, TraceDisplayItem>,
+    ) {
+        let mut text_chunk = Vec::new();
+        for instruction in &event.instructions {
+            let ParsedInstruction::Backtrace {
+                requested_depth,
+                flags,
+                status,
+                error_code,
+                frames,
+            } = instruction
+            else {
+                text_chunk.push(instruction.clone());
+                continue;
+            };
+            flush_text_chunk(event, &mut text_chunk, &mut output);
+            let pids = candidate_pids(event.pid, proc_pid_hint, coordinator);
+            let mut backtrace = BacktraceDisplay {
+                requested_depth: *requested_depth,
+                physical_frame_count: frames.len(),
+                status: self.display_backtrace_status(
+                    *status,
+                    *error_code,
+                    frames,
+                    analyzer,
+                    coordinator,
+                    &pids,
+                ),
+                error_code: *error_code,
+                raw: (*flags & BACKTRACE_FLAG_RAW) != 0,
                 frames: Vec::new(),
             };
-        };
-
-        let pids = candidate_pids(event_pid, proc_pid_hint, coordinator);
-        let display_status = self.display_backtrace_status(
-            *status,
-            *error_code,
-            frames,
-            analyzer,
-            coordinator,
-            &pids,
-        );
-
-        let mut display_frames = Vec::new();
-        for (index, frame) in frames.iter().enumerate() {
-            display_frames.extend(self.display_frame(
-                index,
-                FrameRenderInput::new(frame, *status, index, frames.len()),
-                *flags,
-                analyzer,
+            let mut frame_output = match &mut output {
+                RenderOutput::Plain(bytes) => {
+                    append_line(bytes, &backtrace.header_text());
+                    RenderOutput::Plain(bytes)
+                }
+                RenderOutput::Structured(_) => RenderOutput::Structured(&mut backtrace.frames),
+            };
+            let context = FrameContext {
                 coordinator,
-                &pids,
-            ));
+                analyzer,
+                pids: &pids,
+                flags: *flags,
+            };
+            for (index, frame) in frames.iter().enumerate() {
+                let normalized = backtrace_frame_pc_is_normalized(*status, index, frames.len());
+                self.render_frame(&context, index, frame, normalized, &mut frame_output);
+            }
+            match &mut output {
+                RenderOutput::Plain(bytes) => {
+                    if let Some(stop) = backtrace.stopped_text() {
+                        append_line(bytes, &stop);
+                    }
+                }
+                RenderOutput::Structured(items) => {
+                    items.push(TraceDisplayItem::Backtrace(backtrace))
+                }
+            }
+        }
+        flush_text_chunk(event, &mut text_chunk, &mut output);
+    }
+
+    fn render_frame(
+        &mut self,
+        context: &FrameContext<'_>,
+        index: usize,
+        frame: &ParsedBacktraceFrame,
+        pc_is_normalized: bool,
+        output: &mut RenderOutput<'_, BacktraceDisplayFrame>,
+    ) {
+        let FrameContext {
+            coordinator,
+            analyzer,
+            pids,
+            flags,
+        } = *context;
+        let key = FrameRenderCacheKey {
+            mapping_generation: coordinator.generation(),
+            pids: PidCacheKey::from_pids(pids),
+            analyzer_present: analyzer.is_some(),
+            index: index.min(u16::MAX as usize) as u16,
+            flags,
+            module_cookie: frame.module_cookie,
+            pc: frame.pc,
+            raw_ip: frame.raw_ip,
+            frame_flags: frame.flags,
+            pc_is_normalized,
+        };
+        match (&mut *output, self.frame_display_cache.get(&key)) {
+            (RenderOutput::Plain(bytes), Some(CachedFrame::Plain(lines))) => {
+                bytes.extend_from_slice(lines);
+                return;
+            }
+            (RenderOutput::Structured(frames), Some(CachedFrame::Structured(cached))) => {
+                frames.extend_from_slice(cached);
+                return;
+            }
+            _ => {}
         }
 
-        BacktraceDisplay {
-            requested_depth: *requested_depth,
-            physical_frame_count: frames.len(),
-            status: display_status,
-            error_code: *error_code,
-            raw: (*flags & BACKTRACE_FLAG_RAW) != 0,
-            frames: display_frames,
+        // Unresolved frames must be retried when module data becomes available.
+        let module = resolve_frame_module(coordinator, analyzer, pids, frame, pc_is_normalized);
+        let display = self.display_frame(index, frame, flags, analyzer, module.as_ref());
+        match output {
+            RenderOutput::Plain(bytes) => {
+                let start = bytes.len();
+                for frame in display {
+                    append_line(bytes, &frame.to_formatted_output());
+                }
+                let lines = &bytes[start..];
+                if module.is_some() && lines.len() <= MAX_PLAIN_FRAME_BYTES {
+                    self.frame_display_cache
+                        .insert(key, CachedFrame::Plain(lines.into()));
+                }
+            }
+            RenderOutput::Structured(frames) => {
+                if module.is_some() {
+                    self.frame_display_cache
+                        .insert(key, CachedFrame::Structured(display.clone()));
+                }
+                frames.extend(display);
+            }
         }
     }
 
@@ -404,7 +383,7 @@ impl BacktraceRenderer {
             status: status as u8,
             error_code,
         };
-        if let Some(cached) = self.status_cache.get(&cache_key) {
+        if let Some(&cached) = self.status_cache.get(&cache_key) {
             return cached;
         }
 
@@ -429,152 +408,18 @@ impl BacktraceRenderer {
         display_status
     }
 
-    #[cfg(test)]
-    fn format_frame(
-        &mut self,
-        index: usize,
-        input: FrameRenderInput<'_>,
-        flags: u8,
-        analyzer: Option<&DwarfAnalyzer>,
-        coordinator: &ProcessManagerSnapshot,
-        pids: &[u32],
-    ) -> Vec<String> {
-        let FrameRenderInput {
-            frame,
-            pc_is_normalized,
-        } = input;
-        let cache_key = FrameRenderCacheKey {
-            mapping_generation: coordinator.generation(),
-            pids: PidCacheKey::from_pids(pids),
-            analyzer_present: analyzer.is_some(),
-            index: index.min(u16::MAX as usize) as u16,
-            flags,
-            module_cookie: frame.module_cookie,
-            pc: frame.pc,
-            raw_ip: frame.raw_ip,
-            frame_flags: frame.flags,
-            pc_is_normalized,
-        };
-        if let Some(cached) = self.frame_cache.get(&cache_key) {
-            return cached;
-        }
-
-        let raw = (flags & BACKTRACE_FLAG_RAW) != 0;
-        let full = (flags & BACKTRACE_FLAG_FULL) != 0;
-        let inline = (flags & BACKTRACE_FLAG_INLINE) != 0;
-        let module = resolve_frame_module(coordinator, analyzer, pids, frame, pc_is_normalized);
-        let frame_pc = module.as_ref().map(|module| module.pc).unwrap_or(frame.pc);
-        let lookup_pc = if index == 0 {
-            frame_pc
-        } else {
-            frame_pc.saturating_sub(1)
-        };
-
-        if raw {
-            let lines = vec![format_raw_frame(index, frame, module.as_ref(), true)];
-            if module.is_some() {
-                self.frame_cache.insert(cache_key, lines.clone());
-            }
-            return lines;
-        }
-
-        let resolved = analyzer
-            .zip(module.as_ref())
-            .and_then(|(analyzer, module)| {
-                let address = ModuleAddress::new(module.module_path.clone(), lookup_pc);
-                analyzer.resolve_pc_for_display(&address, full).ok()
-            });
-
-        let Some(ctx) = resolved else {
-            if let Some(function) = analyzer
-                .zip(module.as_ref())
-                .and_then(|(analyzer, module)| {
-                    analyzer.find_runtime_function_name_for_display(module.cookie, lookup_pc, full)
-                })
-            {
-                let module_text = module
-                    .as_ref()
-                    .map(|module| format_module_offset(&module.module_path, frame_pc))
-                    .unwrap_or_else(|| format!("0x{:x}", frame.pc));
-                let lines = vec![format!("  #{index} {function} at ?? [{module_text}]")];
-                self.frame_cache.insert(cache_key, lines.clone());
-                return lines;
-            }
-            let lines = vec![format_raw_frame(index, frame, module.as_ref(), false)];
-            if module.is_some() {
-                self.frame_cache.insert(cache_key, lines.clone());
-            }
-            return lines;
-        };
-
-        let mut lines = Vec::new();
-        if inline {
-            for inline_frame in &ctx.inline_chain {
-                if let Some(name) = &inline_frame.function_name {
-                    let location = inline_frame
-                        .call_site
-                        .as_ref()
-                        .map(format_line_info)
-                        .unwrap_or_else(|| "??".to_string());
-                    lines.push(format!("  #{index}.inline {name} at {location}"));
-                }
-            }
-        }
-
-        let function = ctx.function_name.as_deref().unwrap_or("<unknown function>");
-        let function = analyzer
-            .map(|analyzer| format_function_signature(function, analyzer, &ctx))
-            .unwrap_or_else(|| function.to_string());
-        let location = ctx
-            .line
-            .as_ref()
-            .map(format_line_info)
-            .unwrap_or_else(|| "??".to_string());
-        let module_text = module
-            .as_ref()
-            .map(|module| format_module_offset(&module.module_path, frame_pc))
-            .unwrap_or_else(|| format!("0x{:x}", frame.pc));
-        lines.push(format!(
-            "  #{index} {function} at {location} [{module_text}]"
-        ));
-        self.frame_cache.insert(cache_key, lines.clone());
-        lines
-    }
-
     fn display_frame(
-        &mut self,
+        &self,
         index: usize,
-        input: FrameRenderInput<'_>,
+        frame: &ParsedBacktraceFrame,
         flags: u8,
         analyzer: Option<&DwarfAnalyzer>,
-        coordinator: &ProcessManagerSnapshot,
-        pids: &[u32],
+        module: Option<&ResolvedFrameModule>,
     ) -> Vec<BacktraceDisplayFrame> {
-        let FrameRenderInput {
-            frame,
-            pc_is_normalized,
-        } = input;
-        let cache_key = FrameRenderCacheKey {
-            mapping_generation: coordinator.generation(),
-            pids: PidCacheKey::from_pids(pids),
-            analyzer_present: analyzer.is_some(),
-            index: index.min(u16::MAX as usize) as u16,
-            flags,
-            module_cookie: frame.module_cookie,
-            pc: frame.pc,
-            raw_ip: frame.raw_ip,
-            frame_flags: frame.flags,
-            pc_is_normalized,
-        };
-        if let Some(cached) = self.frame_display_cache.get(&cache_key) {
-            return cached;
-        }
-
         let raw = (flags & BACKTRACE_FLAG_RAW) != 0;
         let full = (flags & BACKTRACE_FLAG_FULL) != 0;
         let inline = (flags & BACKTRACE_FLAG_INLINE) != 0;
-        let module = resolve_frame_module(coordinator, analyzer, pids, frame, pc_is_normalized);
-        let frame_pc = module.as_ref().map(|module| module.pc).unwrap_or(frame.pc);
+        let frame_pc = module.map(|module| module.pc).unwrap_or(frame.pc);
         let lookup_pc = if index == 0 {
             frame_pc
         } else {
@@ -582,14 +427,10 @@ impl BacktraceRenderer {
         };
 
         if raw {
-            let frames = vec![raw_display_frame(index, frame, module.as_ref(), true)];
-            if module.is_some() {
-                self.frame_display_cache.insert(cache_key, frames.clone());
-            }
-            return frames;
+            return vec![raw_display_frame(index, frame, module, true)];
         }
 
-        if let Some(module) = &module {
+        if let Some(module) = module {
             if let Some(frame) = self
                 .prepared_symbols
                 .get(&module.cookie)
@@ -630,30 +471,23 @@ impl BacktraceRenderer {
                     info.parameters.iter().map(format_parameter).collect(),
                     false,
                 ));
-                self.frame_display_cache.insert(cache_key, frames.clone());
                 return frames;
             }
         }
 
-        let resolved = analyzer
-            .zip(module.as_ref())
-            .and_then(|(analyzer, module)| {
-                let address = ModuleAddress::new(module.module_path.clone(), lookup_pc);
-                analyzer.resolve_pc_for_display(&address, full).ok()
-            });
+        let resolved = analyzer.zip(module).and_then(|(analyzer, module)| {
+            let address = ModuleAddress::new(module.module_path.clone(), lookup_pc);
+            analyzer.resolve_pc_for_display(&address, full).ok()
+        });
 
         let Some(ctx) = resolved else {
-            if let Some(function) = analyzer
-                .zip(module.as_ref())
-                .and_then(|(analyzer, module)| {
-                    analyzer.find_runtime_function_name_for_display(module.cookie, lookup_pc, full)
-                })
-            {
+            if let Some(function) = analyzer.zip(module).and_then(|(analyzer, module)| {
+                analyzer.find_runtime_function_name_for_display(module.cookie, lookup_pc, full)
+            }) {
                 let module_text = module
-                    .as_ref()
                     .map(|module| format_module_offset(&module.module_path, frame_pc))
                     .unwrap_or_else(|| format!("0x{:x}", frame.pc));
-                let frames = vec![BacktraceDisplayFrame {
+                return vec![BacktraceDisplayFrame {
                     index,
                     inline: false,
                     function: Some(function),
@@ -665,18 +499,11 @@ impl BacktraceRenderer {
                     cookie: None,
                     flags: None,
                 }];
-                self.frame_display_cache.insert(cache_key, frames.clone());
-                return frames;
             }
-            let frames = vec![raw_display_frame(index, frame, module.as_ref(), false)];
-            if module.is_some() {
-                self.frame_display_cache.insert(cache_key, frames.clone());
-            }
-            return frames;
+            return vec![raw_display_frame(index, frame, module, false)];
         };
 
         let module_text = module
-            .as_ref()
             .map(|module| format_module_offset(&module.module_path, frame_pc))
             .unwrap_or_else(|| format!("0x{:x}", frame.pc));
 
@@ -719,8 +546,6 @@ impl BacktraceRenderer {
             flags: None,
         });
 
-        self.frame_display_cache
-            .insert(cache_key, display_frames.clone());
         display_frames
     }
 }
@@ -728,7 +553,7 @@ impl BacktraceRenderer {
 fn flush_text_chunk(
     event: &ParsedTraceEvent,
     text_chunk: &mut Vec<ParsedInstruction>,
-    items: &mut Vec<TraceDisplayItem>,
+    output: &mut RenderOutput<'_, TraceDisplayItem>,
 ) {
     if text_chunk.is_empty() {
         return;
@@ -742,7 +567,15 @@ fn flush_text_chunk(
         tid: event.tid,
         instructions: std::mem::take(text_chunk),
     };
-    items.extend(UiTraceEvent::from_protocol_event(&chunk_event).items);
+    let chunk = UiTraceEvent::from_protocol_event(&chunk_event);
+    match output {
+        RenderOutput::Structured(items) => items.extend(chunk.items),
+        RenderOutput::Plain(bytes) => {
+            for line in chunk.to_formatted_output() {
+                append_line(bytes, &line);
+            }
+        }
+    }
 }
 
 fn is_process_entry_frame(
@@ -773,18 +606,6 @@ fn candidate_pids(
     coordinator: &ProcessManagerSnapshot,
 ) -> Vec<u32> {
     coordinator.candidate_proc_pids_for_runtime_pid(event_pid, proc_pid_hint)
-}
-
-#[cfg(test)]
-fn format_backtrace_header(status: BacktraceStatus, frames: usize, requested_depth: u8) -> String {
-    let frame_word = if frames == 1 { "frame" } else { "frames" };
-    format!(
-        "backtrace: {}, {} {} (max {})",
-        status.label(),
-        frames,
-        frame_word,
-        requested_depth
-    )
 }
 
 fn resolve_frame_module(
@@ -871,33 +692,6 @@ fn analyzer_module_pc(
     Some(frame.pc)
 }
 
-#[cfg(test)]
-fn format_raw_frame(
-    index: usize,
-    frame: &ParsedBacktraceFrame,
-    module: Option<&ResolvedFrameModule>,
-    include_metadata: bool,
-) -> String {
-    let pc = module.map(|module| module.pc).unwrap_or(frame.pc);
-    let module_text = module
-        .map(|module| format_module_offset(&module.module_path, pc))
-        .unwrap_or_else(|| format!("0x{:x}", frame.pc));
-    let metadata_text = if include_metadata {
-        let cookie = module
-            .map(|module| module.cookie)
-            .unwrap_or(frame.module_cookie);
-        format!(" raw=0x{:x} cookie=0x{:016x}", frame.raw_ip, cookie)
-    } else {
-        String::new()
-    };
-    let flags_text = if include_metadata && frame.flags != 0 {
-        format!(" flags=0x{:x}", frame.flags)
-    } else {
-        String::new()
-    };
-    format!("  #{index} 0x{pc:x} [{module_text}]{metadata_text}{flags_text}")
-}
-
 fn raw_display_frame(
     index: usize,
     frame: &ParsedBacktraceFrame,
@@ -941,16 +735,6 @@ fn format_source_coordinates(file: &str, line: u32, column: Option<u32>) -> Stri
         Some(column) => format!("{file}:{line}:{column}"),
         None => format!("{file}:{line}"),
     }
-}
-
-#[cfg(test)]
-fn format_function_signature(function: &str, analyzer: &DwarfAnalyzer, ctx: &PcContext) -> String {
-    let parameters = format_function_parameters(analyzer, ctx);
-    if parameters.is_empty() {
-        return function.to_string();
-    }
-
-    format!("{function}({})", parameters.join(", "))
 }
 
 fn format_function_parameters(analyzer: &DwarfAnalyzer, ctx: &PcContext) -> Vec<String> {
@@ -1023,9 +807,11 @@ mod tests {
         };
         let coordinator = ProcessManager::new();
         let snapshot = coordinator.snapshot_reader().load();
-        let rendered =
-            BacktraceRenderer::default().render_event_backtraces(&event, None, &snapshot, None);
-        let output = rendered.to_formatted_output();
+        let mut bytes = Vec::new();
+        let mut renderer = BacktraceRenderer::default();
+        renderer.write_plain_event(&event, None, &snapshot, None, &mut bytes);
+        assert!(renderer.frame_display_cache.entries.is_empty());
+        let output: Vec<_> = std::str::from_utf8(&bytes).unwrap().lines().collect();
 
         assert_eq!(output[0], "before");
         assert_eq!(output[1], "backtrace: unsupported CFI, 1 frame (max 3)");
@@ -1033,15 +819,163 @@ mod tests {
         assert!(output
             .iter()
             .any(|line| line.contains("stopped: unsupported CFI")));
-        assert_eq!(output.last().map(String::as_str), Some("after"));
+        assert_eq!(output.last().copied(), Some("after"));
+    }
+
+    fn mapping(name: &str) -> ghostscope_process::PidOffsetsEntry {
+        ghostscope_process::PidOffsetsEntry {
+            module_path: name.into(),
+            cookie: 7,
+            offsets: ghostscope_process::SectionOffsets {
+                text: 0x1000,
+                ..Default::default()
+            },
+            base: 0x1000,
+            size: 0x1000,
+        }
+    }
+
+    fn backtrace_event(flags: u8) -> ParsedTraceEvent {
+        ParsedTraceEvent {
+            generation: 0,
+            trace_id: 1,
+            timestamp: 0,
+            pid: 10,
+            tid: 11,
+            instructions: vec![ParsedInstruction::Backtrace {
+                requested_depth: 3,
+                flags,
+                status: BacktraceStatus::Complete,
+                error_code: 0,
+                frames: vec![ParsedBacktraceFrame {
+                    module_cookie: 7,
+                    pc: 0x20,
+                    raw_ip: 0x1020,
+                    flags: 1,
+                }],
+            }],
+        }
+    }
+
+    fn plain_output(
+        renderer: &mut BacktraceRenderer,
+        event: &ParsedTraceEvent,
+        snapshot: &ProcessManagerSnapshot,
+    ) -> String {
+        let mut bytes = Vec::new();
+        renderer.write_plain_event(event, None, snapshot, None, &mut bytes);
+        String::from_utf8(bytes).unwrap()
     }
 
     #[test]
-    fn formats_no_unwind_rows_for_pc_status() {
-        assert_eq!(
-            format_backtrace_header(BacktraceStatus::NoUnwindRowsForPc, 1, 3),
-            "backtrace: no unwind rows for PC, 1 frame (max 3)"
+    fn plain_cache_matches_structured_output_for_mixed_inline_and_raw_frames() {
+        let mut manager = ProcessManager::new();
+        assert!(manager.apply_runtime_pid_snapshot(10, None, &[mapping("demo")]));
+        let snapshot = manager.snapshot_reader().load();
+        let symbols = serde_json::from_value(serde_json::json!({
+            "files": ["demo.c"],
+            "signatures": [{
+                "function": "outer",
+                "parameters": [{"type_name":"int", "name":"n", "is_artificial":false}],
+                "inline_frames": [{"function":"inner", "location": null}]
+            }],
+            "ranges": [{"start": 16, "end": 48, "short": [0, [0, 42, 2]]}]
+        }))
+        .unwrap();
+        let mut renderer = BacktraceRenderer::with_prepared_symbols(HashMap::from([(7, symbols)]));
+        let mut event = backtrace_event(BACKTRACE_FLAG_FULL | BACKTRACE_FLAG_INLINE);
+        event.instructions.insert(
+            0,
+            ParsedInstruction::PrintString {
+                content: "before".into(),
+            },
         );
+        event
+            .instructions
+            .push(ParsedInstruction::PrintComplexFormat {
+                formatted_output: "between".into(),
+            });
+        event
+            .instructions
+            .extend(backtrace_event(BACKTRACE_FLAG_RAW).instructions);
+        event.instructions.push(ParsedInstruction::Backtrace {
+            requested_depth: 3,
+            flags: 0,
+            status: BacktraceStatus::NoUnwindRowsForPc,
+            error_code: 0,
+            frames: vec![],
+        });
+        event.instructions.push(ParsedInstruction::PrintString {
+            content: "after".into(),
+        });
+
+        let expected = renderer
+            .render_event_for_tui(&event, None, &snapshot, None)
+            .to_formatted_output()
+            .join("\n")
+            + "\n";
+        assert!(expected
+            .contains("  #0.inline inner at ?? [demo+0x20]\n  #0 outer(int n) at demo.c:42:2"));
+        assert!(expected.contains("raw=0x1020 cookie=0x0000000000000007 flags=0x1\n"));
+        assert!(expected.ends_with("stopped: no unwind rows for PC\nafter\n"));
+
+        let mut bytes = Vec::new();
+        for _ in 0..2 {
+            renderer.write_plain_event(&event, None, &snapshot, None, &mut bytes);
+        }
+        assert_eq!(bytes, expected.repeat(2).as_bytes());
+        assert_eq!(renderer.frame_display_cache.entries.len(), 2);
+        assert!(renderer
+            .frame_display_cache
+            .entries
+            .values()
+            .all(|v| matches!(v, CachedFrame::Plain(_))));
+        let structured = renderer.render_event_for_tui(&event, None, &snapshot, None);
+        assert!(
+            matches!(&structured.items[1], TraceDisplayItem::Backtrace(bt) if bt.frames.len() == 2)
+        );
+        assert_eq!(structured.to_formatted_output().join("\n") + "\n", expected);
+    }
+
+    #[test]
+    fn plain_cache_tracks_mapping_generation_and_evicts_old_frames() {
+        let mut renderer = BacktraceRenderer {
+            frame_display_cache: SimpleCache::new(1),
+            ..Default::default()
+        };
+        let mut manager = ProcessManager::new();
+        let before = [mapping("old.so")];
+        let after = [mapping("new.so")];
+        let event = backtrace_event(BACKTRACE_FLAG_RAW);
+        assert!(manager.apply_runtime_pid_snapshot(10, None, &before));
+        let old = manager.snapshot_reader().load();
+        let first = plain_output(&mut renderer, &event, &old);
+        assert!(first.contains("[old.so+0x20]"));
+        assert!(manager.apply_runtime_pid_snapshot(10, Some(&before), &after));
+        let new = manager.snapshot_reader().load();
+        assert_eq!(
+            plain_output(&mut renderer, &event, &new),
+            first.replace("old.so", "new.so")
+        );
+        let cache = &renderer.frame_display_cache;
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.insertion_order.len(), 1);
+        assert_eq!(
+            cache.insertion_order[0].mapping_generation,
+            new.generation()
+        );
+    }
+
+    #[test]
+    fn plain_cache_skips_oversize_frames_without_truncating_them() {
+        let mut manager = ProcessManager::new();
+        let name = "x".repeat(MAX_PLAIN_FRAME_BYTES);
+        assert!(manager.apply_runtime_pid_snapshot(10, None, &[mapping(&name)]));
+        let mut renderer = BacktraceRenderer::default();
+        let event = backtrace_event(BACKTRACE_FLAG_RAW);
+        let text = plain_output(&mut renderer, &event, &manager.snapshot_reader().load());
+        assert!(text.contains(&format!("[{name}+0x20]")));
+        assert!(renderer.frame_display_cache.entries.is_empty());
     }
 
     #[test]
