@@ -387,6 +387,14 @@ impl LightweightIndex {
         indices
     }
 
+    /// Stream keys without allocating a global set when the caller already
+    /// deduplicates the subset it needs. A name can appear in several CUs.
+    pub(crate) fn function_name_keys(&self) -> impl Iterator<Item = &String> {
+        self.name_shards
+            .iter()
+            .flat_map(|shard| shard.function_map.keys())
+    }
+
     /// Get all function names for debugging
     pub fn get_function_names(&self) -> Vec<&String> {
         self.unique_names(|shard| &shard.function_map)
@@ -670,6 +678,24 @@ impl LightweightIndex {
             .take_while(move |range| address < range.max_end)
             .filter(move |range| range.start <= address && address < range.end)
             .map(|range| range.cu)
+    }
+
+    /// An ELF alias can share its entry with an inline instance. Only the
+    /// enclosing, out-of-line function can supply the prologue for that alias.
+    pub(crate) fn concrete_function_at_start(&self, start: u64) -> Option<&IndexEntry> {
+        let entry = self.entry(*self.address_map.get(&start)?)?;
+        let is_concrete = |entry: &IndexEntry| {
+            entry.function_kind() == crate::core::FunctionDieKind::ConcreteSubprogram
+                && entry.representative_addr.or(entry.entry_pc) == Some(start)
+        };
+        if is_concrete(entry) {
+            return Some(entry);
+        }
+        self.func_indices_by_cu
+            .get(&entry.unit_offset)?
+            .iter()
+            .filter_map(|&idx| self.entry(idx))
+            .find(|entry| is_concrete(entry))
     }
 
     /// Find the subprogram DIE that contains the given address.

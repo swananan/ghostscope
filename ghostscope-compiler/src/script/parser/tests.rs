@@ -719,7 +719,7 @@ fn parse_module_qualified_function_targets() {
     for target in [
         "libfoo.so:",
         "libfoo.so::probe",
-        "libfoo.so:probe*",
+        "libfoo.so:probe**",
         "libfoo.so:\"\"",
         "libfoo.so:probe extra",
     ] {
@@ -754,6 +754,33 @@ fn parse_hex_prefixed_paths_preserves_address_and_source_targets() {
             ..
         }
     ));
+}
+
+#[test]
+fn function_wildcards_require_a_literal_prefix_and_one_trailing_star() {
+    for target in ["get_*", "libfoo.so:probe*", "/opt//lib/foo.so:__test*"] {
+        let program = parse(&format!("trace {target} {{ print 1; }}")).unwrap();
+        assert!(matches!(&program.statements[0],
+            Statement::TracePoint { pattern: TracePattern::Wildcard(name), .. } if name == target));
+        assert!(matches!(super::parse_trace_target(target).unwrap(),
+            TracePattern::Wildcard(name) if name == target));
+    }
+    for target in [
+        "*",
+        "*probe",
+        "a*b",
+        "foo**",
+        "foo *",
+        "lib.so:*",
+        "lib.so:foo*bar",
+    ] {
+        assert!(parse(&format!("trace {target} {{}}")).is_err(), "{target}");
+        assert!(super::parse_trace_target(target).is_err(), "{target}");
+    }
+    assert!(
+        matches!(super::parse_trace_target(r#"lib.so:"get_*""#).unwrap(),
+        TracePattern::FunctionInModule { name, .. } if name == "get_*")
+    );
 }
 
 #[test]

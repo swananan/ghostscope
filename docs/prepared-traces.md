@@ -61,6 +61,9 @@ Function and source patterns resolve across the selected modules. Same-named
 functions in different modules produce separate probes with their own variable
 contexts. Use `trace libfoo.so:handle_request { ... }` to select just one module,
 or `trace libfoo.so:"ns::Handler::run(int)" { ... }` for a quoted function name.
+`prepare` expands prefixes such as `trace libfoo.so:handle_* { print $pid; }`
+into up to 64 distinct probes per pattern. `run-bundle` uses the saved probes
+without repeating the name lookup.
 The module must match a full path or unique suffix among the prepared modules;
 unknown or ambiguous selectors fail. Bare addresses refer to the primary `-t` module; use `libfoo.so:0x1234`
 for a module-qualified address. A bundle supports up to 64 modules. Duplicate

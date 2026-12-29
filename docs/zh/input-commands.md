@@ -21,6 +21,7 @@ t <target> [index]          # 缩写形式
 **参数：**
 - `<target>`: 可以是：
   - 函数名：`function_name`
+  - 函数名前缀：`get_*` 或 `libfoo.so:get_*`。每个前缀最多展开为 64 个不同的模块地址，不接受 `[index]`。保存时记录各个具体函数名和地址序号，重新加载时保留原有选择。
   - 文件和行号：`file:line`，其中文件可以是：
     - 完整路径：`/path/to/file.c:42`
     - 相对路径：`src/file.c:42`

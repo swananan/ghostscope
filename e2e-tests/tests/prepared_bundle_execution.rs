@@ -512,6 +512,221 @@ fn split_debug(binary: &Path) -> Result<()> {
 }
 
 #[test]
+fn test_wildcard_function_tracing_dry_run_and_limit() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let mut source = String::from("int main(void) { return 0; }\n");
+    for i in 0..64 {
+        source.push_str(&format!("void hit_ok_{i:02}(void) {{}}\n"));
+    }
+    source.push_str(
+        r#"
+void hit_extra(void) {}
+void hit_ok_alias(void) __attribute__((alias("hit_ok_00")));
+"#,
+    );
+    let fixture = Fixture::from_source(false, &source)?;
+    let preview = |pattern: &str| {
+        fixture
+            .command()
+            .arg("-t")
+            .arg(&fixture.binary)
+            .arg("--config")
+            .arg(&fixture.config)
+            .args(["--dry-run", "--dry-run-details", "--script"])
+            .arg(format!("trace {pattern} {{ print 1; }}"))
+            .output()
+    };
+    let output = preview("target:hit_ok_*")?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    successful(output)?;
+    ensure!(
+        stdout.contains("Summary: 64 attachable target(s)")
+            && stdout.contains("[1] hit_ok_00 ->")
+            && stdout.contains("[64] hit_ok_63 ->")
+            && stdout.matches("pattern: wildcard target:hit_ok_*").count() == 64
+            && !stdout.contains("hit_ok_alias ->"),
+        "unexpected preview: {stdout}"
+    );
+    let rejected = preview("hit_*")?;
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    ensure!(
+        !rejected.status.success() && stderr.contains("more than 64 concrete addresses"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn test_wildcard_function_tracing_excludes_undefined_imports() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let fixture = Fixture::from_source(
+        false,
+        r#"
+#include <stdio.h>
+void put_custom(void) { puts("hello"); }
+int main(void) { put_custom(); return 0; }
+"#,
+    )?;
+    let bundle = fixture.directory.path().join("prefix.gsb");
+    successful(fixture.prepare("trace put* { print 1; }", &bundle)?)?;
+    let contents: serde_json::Value = serde_json::from_slice(&fs::read(bundle)?)?;
+    let probes = contents["probes"].as_array().context("probe table")?;
+    ensure!(
+        probes.len() == 1 && probes[0]["function_name"] == "put_custom",
+        "expected only the local definition, got {} probes",
+        probes.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn test_wildcard_function_tracing_cpp_names_across_indexes() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let fixture = Fixture::new(false)?;
+    let dir = fixture.directory.path();
+    let libs = [dir.join("a.so"), dir.join("b.so")];
+    let source = dir.join("functions.cc");
+    for (lib, extra) in [
+        (
+            &libs[0],
+            r#"namespace wanted { void ping() {} }
+unsigned long long operator""_ticks(unsigned long long n) { return n + 1; }"#,
+        ),
+        (&libs[1], ""),
+    ] {
+        fs::write(
+            &source,
+            format!("namespace other {{ void ping() {{}} }}\n{extra}"),
+        )?;
+        successful(
+            Command::new("c++")
+                .args(["-g", "-O0", "-shared", "-fPIC", "-Wl,--build-id"])
+                .arg(&source)
+                .arg("-o")
+                .arg(lib)
+                .output()?,
+        )?;
+    }
+    let collect = |pattern: &str| -> Result<Vec<(usize, String, u64)>> {
+        let bundle = dir.join("prefix.gsb");
+        successful(fixture.prepare_with_modules(
+            &format!("trace {pattern} {{ print 1; }}"),
+            &bundle,
+            &libs,
+        )?)?;
+        let contents: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+        fs::remove_file(bundle)?;
+        contents["probes"]
+            .as_array()
+            .context("probe table")?
+            .iter()
+            .map(|probe| {
+                Ok((
+                    probe["module"].as_u64().context("module")? as usize,
+                    probe["function_name"]
+                        .as_str()
+                        .context("function")?
+                        .to_owned(),
+                    probe["function_address"].as_u64().context("address")?,
+                ))
+            })
+            .collect()
+    };
+    let check = || -> Result<_> {
+        let qualified = collect("want*")?;
+        assert_eq!(qualified, collect(r#"a.so:"wanted::ping()""#)?);
+        assert_eq!(qualified.len(), 1);
+        let leaf = collect("ping*")?;
+        assert_eq!(leaf.len(), 3);
+        assert_eq!(
+            leaf.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            [1, 1, 2]
+        );
+        let literal = collect("a.so:operator*")?;
+        assert_eq!(literal, collect(r#"a.so:"operator""""_ticks""#)?);
+        Ok((qualified, leaf, literal))
+    };
+    let plain = check()?;
+    match Command::new("gdb-add-index").arg(&libs[0]).output() {
+        Ok(output) => {
+            successful(output)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("Skipping indexed comparison because gdb-add-index is unavailable");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    }
+    assert_eq!(plain, check()?);
+    Ok(())
+}
+
+#[test]
+fn test_wildcard_function_tracing_bundle_replay() -> Result<()> {
+    common::init();
+    if !host_topology()?
+        || !ghostscope_loader::KernelCapabilities::detect_for_startup(false)?.supports_uprobe_multi
+    {
+        return Ok(());
+    }
+    let fixture = Fixture::new(false)?;
+    let bundle = fixture.directory.path().join("prefix.gsb");
+    successful(fixture.prepare(
+        &SCRIPT.replace("trace bundle_probe", "trace target:bundle_pro*"),
+        &bundle,
+    )?)?;
+    fs::remove_file(&fixture.debug)?;
+    let target = ChildGuard(Command::new(&fixture.binary).arg("42").spawn()?);
+    capture(&fixture, target.0.id(), Some(&bundle))?;
+    Ok(())
+}
+
+#[test]
+fn test_wildcard_function_tracing_bundle_scope() -> Result<()> {
+    common::init();
+    if !host_topology()? {
+        return Ok(());
+    }
+    let fixture = MultiModuleFixture::new(false)?;
+    let bundle = fixture.base.directory.path().join("prefix.gsb");
+    for (target, expected) in [
+        ("shared_pro*", vec![(1, 1), (2, 2)]),
+        ("libbundle_b.so:shared_pro*", vec![(2, 1)]),
+    ] {
+        successful(fixture.base.prepare_with_modules(
+            &format!("trace {target} {{ print value; print shared_global; }}"),
+            &bundle,
+            &fixture.libraries,
+        )?)?;
+        let contents: serde_json::Value = serde_json::from_slice(&fs::read(&bundle)?)?;
+        let probes = contents["probes"].as_array().context("probe table")?;
+        ensure!(
+            probes.len() == expected.len(),
+            "wrong probe count for {target}"
+        );
+        for (probe, (module, index)) in probes.iter().zip(expected) {
+            ensure!(
+                probe["function_name"] == "shared_probe"
+                    && probe["module"] == module
+                    && probe["resolved_address_index"] == index,
+                "wrong probe for {target}"
+            );
+        }
+        fs::remove_file(&bundle)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn test_module_qualified_functions_scope_scripts_and_bundles() -> Result<()> {
     common::init();
     if !host_topology()? {
@@ -544,6 +759,8 @@ trace {}:"shared_probe" {{ print "QUAL_B value={{}} global={{}}", value, shared_
     );
 
     for (target, expected) in [
+        (".so:shared_pro*", "Ambiguous module suffix"),
+        ("target:shared_pro*", "No addresses resolved for wildcard"),
         ("missing.so:shared_probe", "not found among loaded modules"),
         (".so:shared_probe", "Ambiguous module suffix"),
         ("target:shared_probe", "in module"),

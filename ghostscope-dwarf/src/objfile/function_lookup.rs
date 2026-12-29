@@ -15,7 +15,7 @@ use crate::{
 };
 use gimli::Reader as _;
 use object::{Object, ObjectSection};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 // Optimized inline point entries observed from GCC/Clang sit only a few bytes
 // before the first non-empty range. Keep the window small so distant
@@ -53,11 +53,25 @@ fn inline_function_name_for_display(
 }
 
 impl LoadedObjfile {
+    fn ensure_exact_function_units(&self, name: &str) -> Result<()> {
+        let kind = GdbSymbolKind::Function;
+        let Some(index) = &self.gdb_index else {
+            return self.ensure_debug_info_for_symbol(name, kind, false);
+        };
+        // GDB can index DW_AT_name "ping" as "ns::ping". Include those
+        // units even if a plain "ping" exists in another CU. The final DIE
+        // lookup still requires the exact key, including for linkage names.
+        let mut symbols = index.lookup_function_symbols(name)?;
+        if let Some(full) = crate::core::demangle::demangle_by_lang(None, name) {
+            symbols.extend(index.lookup_matching_symbols(&full, kind)?);
+        }
+        self.ensure_debug_info_cus(symbols.into_iter().map(|symbol| symbol.cu_offset))
+    }
+
     pub(crate) fn lookup_function_addresses(&self, name: &str) -> Vec<u64> {
         tracing::debug!("LoadedObjfile: looking up function '{}'", name);
 
-        if let Err(error) = self.ensure_debug_info_for_symbol(name, GdbSymbolKind::Function, false)
-        {
+        if let Err(error) = self.ensure_exact_function_units(name) {
             tracing::warn!(
                 "Failed to load indexed DWARF for function '{}' in {}: {}",
                 name,
@@ -81,6 +95,12 @@ impl LoadedObjfile {
                 error
             );
         }
+        self.indexed_function_addresses(name)
+    }
+
+    /// Only use entries keyed by this exact spelling. Prefix expansion has
+    /// already selected the units and must never retry a miss by leaf name.
+    pub(crate) fn indexed_function_addresses(&self, name: &str) -> Vec<u64> {
         let entries = self
             .lightweight_index
             .read()
@@ -102,7 +122,11 @@ impl LoadedObjfile {
                     name,
                     symbol_starts.len()
                 );
-                addresses.extend(symbol_starts.iter().copied());
+                addresses.extend(
+                    symbol_starts
+                        .iter()
+                        .map(|&start| self.elf_probe_address(start)),
+                );
             }
         }
 
@@ -115,6 +139,97 @@ impl LoadedObjfile {
         addresses.sort_unstable();
         addresses.dedup();
         addresses
+    }
+
+    // ELF aliases often lack a DIE of their own. Apply the same prologue
+    // adjustment as the concrete function before deduplicating probe PCs.
+    fn elf_probe_address(&self, start: u64) -> u64 {
+        if let Err(error) = self.ensure_debug_info_for_address(start) {
+            tracing::warn!("Failed to load DWARF for ELF entry {start:#x}: {error}");
+            return start;
+        }
+        let entry = self
+            .lightweight_index
+            .read()
+            .expect("lightweight index lock poisoned")
+            .concrete_function_at_start(start)
+            .cloned();
+        let Some(entry) = entry else { return start };
+        self.probe_addresses_for_entry(&entry, Some(start))
+            .first()
+            .copied()
+            .unwrap_or(start)
+    }
+
+    /// Map each matching spelling to its actual DWARF/ELF keys in this object.
+    /// GDB may index "ns::foo" where DW_AT_name is "foo". Its names are
+    /// hints for loading units, never evidence that an address matches.
+    pub(crate) fn function_names_with_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+        use crate::core::{demangle::demangle_by_lang, symbol_names::plain_leaf};
+        let might_demangle = |name: &str| name.starts_with("_Z") && name.contains(prefix);
+        let kind = GdbSymbolKind::Function;
+        if let Some(index) = &self.gdb_index {
+            // GDB stores demangled names. A raw linkage prefix cannot be
+            // excluded by that directory, even when ELF symbols are stripped.
+            if prefix == "_" || prefix.starts_with("_Z") || prefix.starts_with("_R") {
+                self.ensure_debug_info_cus(index.compilation_unit_offsets())?;
+            } else {
+                let mut units = Vec::new();
+                for name in index.symbol_names(kind)? {
+                    if name.starts_with(prefix)
+                        || (name.contains("::") && plain_leaf(name).starts_with(prefix))
+                        || might_demangle(name)
+                    {
+                        units.extend(
+                            index
+                                .lookup_symbol(name, kind)?
+                                .into_iter()
+                                .map(|s| s.cu_offset),
+                        );
+                    }
+                }
+                self.ensure_debug_info_cus(units)?;
+            }
+        } else if let Some(index) = &self.cu_name_index {
+            if let Some(names) = index.prepared_symbol_names(kind) {
+                let units = names
+                    .filter(|name| name.starts_with(prefix) || might_demangle(name))
+                    .flat_map(|name| index.lookup_units(name, kind, false));
+                self.ensure_debug_info_cus(units)?;
+            } else {
+                self.ensure_all_debug_info_for_name_index()?;
+            }
+        }
+
+        let index = self
+            .lightweight_index
+            .read()
+            .expect("lightweight index lock poisoned");
+        let mut matches = BTreeMap::<String, BTreeSet<String>>::new();
+        for name in index
+            .function_name_keys()
+            .chain(self.text_symbol_starts_by_name.keys())
+        {
+            let display = if name.starts_with(prefix) {
+                name.clone()
+            } else if might_demangle(name) {
+                // A qualified C++ match is backed by its own linkage name,
+                // so unrelated overloads with the same leaf cannot leak in.
+                let Some(full) =
+                    demangle_by_lang(None, name).filter(|full| full.starts_with(prefix))
+                else {
+                    continue;
+                };
+                full
+            } else {
+                continue;
+            };
+            matches.entry(display).or_default().insert(name.clone());
+        }
+        Ok(matches)
     }
 
     fn candidate_matches_name(
@@ -386,6 +501,14 @@ impl LoadedObjfile {
     }
 
     fn compute_addresses_for_entry(&self, entry: &crate::core::IndexEntry) -> Vec<u64> {
+        self.probe_addresses_for_entry(entry, None)
+    }
+
+    fn probe_addresses_for_entry(
+        &self,
+        entry: &crate::core::IndexEntry,
+        elf_start: Option<u64>,
+    ) -> Vec<u64> {
         let mut out = Vec::new();
         if let Err(error) = self.ensure_line_info_for_unit(entry.unit_offset) {
             tracing::warn!(
@@ -466,6 +589,11 @@ impl LoadedObjfile {
                 // either for fixed callee-frame storage or a loclist whose
                 // first available location starts after entry.
                 for (start, end) in &nranges {
+                    // A representative address alone does not prove an alias
+                    // for a function split across several disjoint ranges.
+                    if elf_start.is_some_and(|pc| pc != *start) {
+                        continue;
+                    }
                     let needs_prologue = self
                         .function_parameters_need_prologue(entry, *start, *end)
                         .unwrap_or_else(|error| {

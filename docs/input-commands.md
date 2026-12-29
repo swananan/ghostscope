@@ -23,6 +23,7 @@ t <target> [index]          # Short form
 **Parameters:**
 - `<target>`: Can be:
   - Function name: `function_name`
+  - Function prefix: `get_*` or `libfoo.so:get_*`. A prefix accepts up to 64 distinct addresses and takes no `[index]`. Saving traces records each concrete function and its address index so reloading preserves the selection.
   - File and line: `file:line` where file can be:
     - Full path: `/path/to/file.c:42`
     - Relative path: `src/file.c:42`

@@ -5,15 +5,47 @@ use tracing::{error, info};
 
 use super::runtime_maps::{apply_cached_offsets_for_session_pid, apply_pid_alias_for_session};
 
+fn function_target(module: Option<&str>, name: &str) -> String {
+    let quoted = name.replace('"', "\"\"");
+    match module {
+        Some(module) => format!("{module}:\"{quoted}\""),
+        None => format!("\"{quoted}\""),
+    }
+}
+
 pub(super) fn target_display(config: &ghostscope_compiler::UProbeConfig) -> String {
-    use ghostscope_compiler::script::TracePattern;
-    match &config.trace_pattern {
-        TracePattern::FunctionInModule { module, name } => format!("{module}:\"{name}\""),
-        TracePattern::AddressInModule { module, address } => format!("{module}:{address:#x}"),
-        _ => config
-            .function_name
-            .clone()
-            .unwrap_or_else(|| format!("{:#x}", config.function_address)),
+    format_target(
+        &config.trace_pattern,
+        config.function_name.as_deref(),
+        config.function_address,
+    )
+}
+
+fn format_target(
+    pattern: &ghostscope_compiler::script::TracePattern,
+    function: Option<&str>,
+    address: u64,
+) -> String {
+    use ghostscope_compiler::script::{parse_trace_target, TracePattern};
+    match (pattern, function) {
+        (TracePattern::FunctionInModule { module, name }, _) => function_target(Some(module), name),
+        // Save a concrete target with its per-function index, so reloading
+        // a single expanded probe cannot expand the entire wildcard again.
+        (TracePattern::Wildcard(pattern), Some(name)) => {
+            function_target(pattern.split_once(':').map(|(module, _)| module), name)
+        }
+        (TracePattern::FunctionName(name), _) => {
+            if matches!(parse_trace_target(name), Ok(TracePattern::FunctionName(raw)) if raw == *name)
+            {
+                name.clone()
+            } else {
+                function_target(None, name)
+            }
+        }
+        (TracePattern::AddressInModule { module, address }, _) => format!("{module}:{address:#x}"),
+        _ => function
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{address:#x}")),
     }
 }
 
@@ -332,4 +364,64 @@ pub(super) async fn register_attached_trace(
     }
     info!("Registered and enabled trace {trace_id}");
     Ok(trace_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ghostscope_compiler::script::{parse_trace_target, TracePattern};
+    use ghostscope_ui::components::command_panel::trace_persistence::{
+        SaveFilter, TraceConfig, TracePersistence,
+    };
+    use ghostscope_ui::events::TraceStatus;
+    use std::num::NonZeroUsize;
+
+    #[test]
+    fn saved_wildcard_reloads_as_one_concrete_function_twice() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("traces.gs");
+        let file = file.to_str().unwrap();
+        for (prefix, name) in [("operator*", r#"operator""_ticks"#), ("hit*", "hit.2")] {
+            for module in [None, Some("libfoo.so")] {
+                let wildcard =
+                    module.map_or_else(|| prefix.to_owned(), |m| format!("{m}:{prefix}"));
+                let mut pattern = TracePattern::Wildcard(wildcard.clone());
+                let mut script = format!("trace {wildcard} {{ print 42; }}");
+                for _ in 0..2 {
+                    let mut persistence = TracePersistence::new();
+                    persistence.add_trace(TraceConfig {
+                        id: 1,
+                        target: format_target(&pattern, Some(name), 0),
+                        script,
+                        status: TraceStatus::Active,
+                        binary_path: "libfoo.so".into(),
+                        selected_index: NonZeroUsize::new(2),
+                    });
+                    persistence.save_traces(Some(file), SaveFilter::All)?;
+                    let traces = TracePersistence::load_traces_from_file(file)?;
+                    assert_eq!(traces.len(), 1);
+                    let trace = &traces[0];
+                    assert_eq!(trace.selected_index, NonZeroUsize::new(2));
+                    assert_eq!(trace.script, "print 42;");
+                    script = format!("trace {} {{ {} }}", trace.target, trace.script);
+                    pattern = parse_trace_target(&trace.target)?;
+                    match &pattern {
+                        TracePattern::FunctionName(actual) => {
+                            assert!(module.is_none());
+                            assert_eq!(actual, name);
+                        }
+                        TracePattern::FunctionInModule {
+                            module: scope,
+                            name: actual,
+                        } => {
+                            assert_eq!(module, Some(scope.as_str()));
+                            assert_eq!(actual, name);
+                        }
+                        other => panic!("unexpected saved target {other:?}"),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
