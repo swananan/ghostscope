@@ -97,6 +97,29 @@ name can select several overloads. Quote operator names, complex declarators
 and Rust symbol hashes. For syntax outside the C++ parser, copy the exact
 demangled spelling, for example `trace "demo::Api::operator()(int) const"`.
 
+#### Function name prefixes
+
+Use a literal identifier followed by one `*` to trace functions with a common
+prefix. For example, preview all `get_` functions in a binary before attaching.
+
+```bash
+ghostscope -t ./app --dry-run --dry-run-details --script 'trace get_* { print $pid; }'
+```
+
+To narrow the search to a loaded library, use `trace libfoo.so:get_* { print $pid; }`.
+The same module selection rules apply as for exact function names. Quoted names
+are literal. Leading or embedded stars and regular expressions are unsupported.
+
+GhostScope searches debug information and defined ELF text symbols at setup
+time. For C++ functions, `ping*` matches the short name across namespaces.
+A prefix such as `wanted*` also matches `wanted::ping()` when the linkage name
+confirms the qualified spelling. Undefined imports do not add probe sites.
+
+Matches are ordered by function name, module path and address. Aliases
+at the same address in one module produce a single probe per pattern. Each
+pattern must resolve to 1–64 distinct addresses. If the limit is exceeded,
+narrow the prefix or specify a module. Each probe uses its own variable scope.
+
 #### Function in a Specific Module
 
 Use `module:function` to select a function in one executable or shared library:
@@ -114,8 +137,10 @@ The module is a full path or a unique path suffix, using the same rules as
 module-qualified addresses. Unknown or ambiguous modules fail before function
 lookup. A missing function never falls back to another module. If you use
 quotes, put them around only the function name. Rust
-and C++ `::` names keep their existing meaning. Module-qualified wildcard targets
-are not supported.
+and C++ `::` names keep their existing meaning. A trailing `*` on an unquoted
+identifier matches a function name prefix. Inside a quoted function name,
+double each embedded quote. For example, the TUI saves the C++ literal
+operator `operator""_ticks` as `"operator""""_ticks"`.
 
 In ordinary `-t` sessions, the module must match the selected target, including
 when `-p` is also present. Use `-p` without `-t` to select functions from different

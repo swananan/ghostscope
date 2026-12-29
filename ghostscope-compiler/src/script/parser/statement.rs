@@ -256,7 +256,14 @@ pub(super) fn parse_trace_pattern(pair: Pair<Rule>) -> Result<TracePattern> {
                 .ok_or(ParseError::InvalidExpression)?
                 .as_str()
                 .to_string();
-            let name = parse_function_name(parts.next().ok_or(ParseError::InvalidExpression)?)?;
+            let function = parts.next().ok_or(ParseError::InvalidExpression)?;
+            if function.as_rule() == Rule::wildcard_pattern {
+                return Ok(TracePattern::Wildcard(format!(
+                    "{module}:{}",
+                    function.as_str()
+                )));
+            }
+            let name = parse_function_name(function)?;
             Ok(TracePattern::FunctionInModule { module, name })
         }
         Rule::module_hex_address => {
@@ -333,17 +340,17 @@ fn parse_function_name(pair: Pair<Rule>) -> Result<String> {
             name.as_str()
         )));
     }
-    let name = if name.as_rule() == Rule::string {
-        &name.as_str()[1..name.as_str().len() - 1]
+    let name = if name.as_rule() == Rule::quoted_function_name {
+        name.as_str()[1..name.as_str().len() - 1].replace("\"\"", "\"")
     } else {
-        name.as_str()
+        name.as_str().to_owned()
     };
     if name.is_empty() {
         return Err(ParseError::SyntaxError(
             "Function trace target cannot be empty".to_string(),
         ));
     }
-    Ok(name.to_string())
+    Ok(name)
 }
 fn parse_print_content(pair: Pair<Rule>) -> Result<PrintStatement> {
     info!(

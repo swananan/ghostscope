@@ -85,9 +85,12 @@ impl CuNameIndex {
 
     /// Prepared directories contain the exact full-scan names. Native name
     /// accelerators may omit symbols, so enumeration still materializes them.
-    pub(crate) fn prepared_symbol_names(&self, kind: GdbSymbolKind) -> Option<Vec<String>> {
+    pub(crate) fn prepared_symbol_names(
+        &self,
+        kind: GdbSymbolKind,
+    ) -> Option<impl Iterator<Item = &String>> {
         self.prepared_stats?;
-        Some(self.symbols(kind)?.keys().cloned().collect())
+        Some(self.symbols(kind)?.keys())
     }
 
     pub(crate) fn insert_prepared(

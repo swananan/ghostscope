@@ -215,7 +215,7 @@ impl LoadedObjfile {
             .as_ref()
             .and_then(|index| index.prepared_symbol_names(GdbSymbolKind::Function))
         {
-            return names;
+            return names.cloned().collect();
         }
         if let Some(index) = &self.gdb_index {
             match index.symbol_names(GdbSymbolKind::Function) {
@@ -249,7 +249,7 @@ impl LoadedObjfile {
             .as_ref()
             .and_then(|index| index.prepared_symbol_names(GdbSymbolKind::Variable))
         {
-            return names;
+            return names.cloned().collect();
         }
         if let Some(index) = &self.gdb_index {
             match index.symbol_names(GdbSymbolKind::Variable) {
@@ -474,7 +474,7 @@ impl LoadedObjfile {
         self.ensure_debug_info_cus(index.all_unit_offsets().iter().copied())
     }
 
-    fn ensure_debug_info_cus(
+    pub(super) fn ensure_debug_info_cus(
         &self,
         unit_offsets: impl IntoIterator<Item = gimli::DebugInfoOffset>,
     ) -> Result<()> {

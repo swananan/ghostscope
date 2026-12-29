@@ -27,13 +27,16 @@ hex_address = @{ "0x" ~ ASCII_HEX_DIGIT+ }
 module_hex_address = { file_path ~ ":" ~ hex_address }
 wildcard_pattern = @{ identifier ~ "*" }
 source_line = { file_path ~ ":" ~ line_number }
-function_name = { cpp_signature | qualified_identifier | string }
+function_name = { cpp_signature | qualified_identifier | quoted_function_name }
+// Double a quote inside a function selector, e.g. C++ literal operators.
+// Keep ordinary script strings and their escape rules independent.
+quoted_function_name = @{ "\"" ~ ("\"\"" | (!"\"" ~ ANY))* ~ "\"" }
 // Keep the module colon separate. The shared type parser validates the
 // balanced template arguments and cv/ref suffixes inside this token.
 cpp_signature = @{ identifier ~ (("::" ~ identifier) | ("<" ~ (!("(" | "{" | "}") ~ ANY)*))*
     ~ (" " | "\t")* ~ "(" ~ (!("(" | ")" | "{" | "}") ~ ANY)* ~ ")"
     ~ ((" " | "\t")* ~ ("const" | "volatile" | "&&" | "&"))* }
-module_function = ${ file_path ~ ":" ~ !":" ~ function_name }
+module_function = ${ file_path ~ ":" ~ !":" ~ (wildcard_pattern | function_name) }
 qualified_identifier = @{ identifier ~ ("::" ~ identifier)* }
 
 file_path = @{ (ASCII_ALPHANUMERIC | "_" | "/" | "." | "-")+ }

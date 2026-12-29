@@ -159,6 +159,8 @@ pub(crate) struct GdbIndex {
     address_prefix_max_end: Vec<u64>,
     symbol_slot_count: usize,
     symbol_names: OnceLock<GdbSymbolNames>,
+    // Slots for GDB-qualified functions whose DW_AT_name may be unqualified.
+    qualified_functions_by_leaf: HashMap<String, Vec<usize>>,
 }
 
 impl GdbIndex {
@@ -171,12 +173,12 @@ impl GdbIndex {
                 UnitOrder::SectionOffset => {}
                 UnitOrder::IndexList => index.units = units,
                 UnitOrder::IdenticalAddresses => {
-                    index.validate_symbol_data(Some(&units))?;
+                    index.qualified_functions_by_leaf = index.validate_symbol_data(Some(&units))?;
                     return Ok(index);
                 }
             }
         }
-        index.validate_symbol_data(None)?;
+        index.qualified_functions_by_leaf = index.validate_symbol_data(None)?;
         Ok(index)
     }
 
@@ -274,6 +276,7 @@ impl GdbIndex {
             address_prefix_max_end: Vec::with_capacity(address_count),
             symbol_slot_count,
             symbol_names: OnceLock::new(),
+            qualified_functions_by_leaf: HashMap::new(),
         };
         let mut previous_low = None;
         let mut max_end = 0;
@@ -345,6 +348,15 @@ impl GdbIndex {
 
     pub(crate) fn compilation_unit_count(&self) -> usize {
         self.compilation_unit_count
+    }
+
+    pub(crate) fn compilation_unit_offsets(
+        &self,
+    ) -> impl Iterator<Item = gimli::DebugInfoOffset> + '_ {
+        self.units
+            .iter()
+            .filter(|unit| unit.kind == GdbUnitKind::Compilation)
+            .map(|unit| unit.offset)
     }
 
     fn validate_debug_info_size(&self, debug_info_size: usize) -> Result<()> {
@@ -420,7 +432,13 @@ impl GdbIndex {
         Ok(())
     }
 
-    fn validate_symbol_data(&self, alternate: Option<&[GdbUnit]>) -> Result<()> {
+    // Capture qualified function slots during the existing validation pass.
+    // Exact lookups can then load every matching CU without scanning all names.
+    fn validate_symbol_data(
+        &self,
+        alternate: Option<&[GdbUnit]>,
+    ) -> Result<HashMap<String, Vec<usize>>> {
+        let mut qualified = HashMap::<String, Vec<usize>>::new();
         let unit_count = self.units.len();
         for slot in 0..self.symbol_slot_count {
             let (name_offset, vector_offset) = self.read_symbol_slot(slot)?;
@@ -428,13 +446,16 @@ impl GdbIndex {
                 continue;
             }
 
-            self.read_pool_string(name_offset)?;
+            let name = self.read_pool_string(name_offset)?;
+            let mut is_function = false;
             let (values_start, count) = self.symbol_vector(slot)?;
             for index in 0..count {
                 let offset = values_start
                     .checked_add(index * std::mem::size_of::<u32>())
                     .ok_or_else(|| anyhow::anyhow!(".gdb_index CU vector offset overflow"))?;
                 let attributes = Self::read_u32(&self.data, offset)?;
+                is_function |=
+                    GdbSymbolKind::from_attributes(attributes) == Some(GdbSymbolKind::Function);
                 let cu_index = usize::try_from(attributes & CU_INDEX_MASK)?;
                 if cu_index >= unit_count {
                     anyhow::bail!(
@@ -447,8 +468,25 @@ impl GdbIndex {
                     anyhow::bail!(".gdb_index symbol slot {slot} has ambiguous CU numbering");
                 }
             }
+            if is_function && name.contains("::") {
+                let leaf = crate::core::symbol_names::plain_leaf(&name);
+                if leaf != name {
+                    qualified.entry(leaf.to_owned()).or_default().push(slot);
+                }
+            }
         }
-        Ok(())
+        Ok(qualified)
+    }
+
+    pub(crate) fn lookup_function_symbols(&self, name: &str) -> Result<Vec<GdbSymbol>> {
+        let kind = GdbSymbolKind::Function;
+        let mut symbols = self.lookup_symbol(name, kind)?;
+        if let Some(slots) = self.qualified_functions_by_leaf.get(name) {
+            for &slot in slots {
+                symbols.extend(self.symbols_in_slot(slot, Some(kind))?);
+            }
+        }
+        Ok(symbols)
     }
 
     pub(crate) fn lookup_symbol(&self, name: &str, kind: GdbSymbolKind) -> Result<Vec<GdbSymbol>> {

@@ -31,11 +31,11 @@ pub(crate) mod analyzer;
 pub use analysis_cache::AnalysisCache;
 pub use analyzer::{
     AddressQueryResult, AnalysisCacheStatus, AnalyzerStats, DwarfAnalyzer, DwarfIndexStatus,
-    ExecutableFileInfo, FunctionQueryResult, LoadedModuleRuntimeInfo, MainExecutableInfo,
-    ModuleDefaultPolicy, ModuleLoadFailure, ModuleLoadingEvent, ModuleLoadingStats, ModuleStats,
-    PreparedDisplayRange, PreparedFrameInfo, PreparedInlineFrame, PreparedSourceLocation,
-    SectionInfo, SharedLibraryInfo, SimpleFileInfo, SourceLineAddressSearch, SourceLineQuerySearch,
-    TypeLookupAmbiguity,
+    ExecutableFileInfo, FunctionAddressMatch, FunctionQueryResult, LoadedModuleRuntimeInfo,
+    MainExecutableInfo, ModuleDefaultPolicy, ModuleLoadFailure, ModuleLoadingEvent,
+    ModuleLoadingStats, ModuleStats, PreparedDisplayRange, PreparedFrameInfo, PreparedInlineFrame,
+    PreparedSourceLocation, SectionInfo, SharedLibraryInfo, SimpleFileInfo,
+    SourceLineAddressSearch, SourceLineQuerySearch, TypeLookupAmbiguity,
 };
 pub use loader::{DwarfLoadOptions, ExplicitDebugFile};
 pub use runtime_unwind::{

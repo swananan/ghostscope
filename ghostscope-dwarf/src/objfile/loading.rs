@@ -827,7 +827,8 @@ impl LoadedObjfile {
 
         let mut by_name: HashMap<String, Vec<u64>> = HashMap::new();
         let mut collect_symbol = |symbol: object::Symbol<'_, '_, &[u8]>| {
-            if symbol.kind() != SymbolKind::Text {
+            // Imported STT_FUNC entries have no probe site in this object.
+            if symbol.kind() != SymbolKind::Text || !symbol.is_definition() {
                 return;
             }
 

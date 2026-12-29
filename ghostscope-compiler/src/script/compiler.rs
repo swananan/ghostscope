@@ -12,6 +12,8 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use tracing::{debug, error, info, warn};
 
+const MAX_WILDCARD_TARGETS: usize = 64;
+
 /// Keep the original 1-based index when compiling a single address.
 fn selected_addresses<T>(
     addresses: &[T],
@@ -227,7 +229,7 @@ impl<'a> AstCompiler<'a> {
                                         ft.target_name == format!("{module}:0x{address:x}")
                                             && ft.pc_address == *address
                                     }
-                                    _ => false,
+                                    TracePattern::Wildcard(name) => ft.target_name == *name,
                                 });
 
                             if !has_failed_for_this_pattern {
@@ -244,7 +246,7 @@ impl<'a> AstCompiler<'a> {
                                     TracePattern::AddressInModule { module, address } => {
                                         format!("{module}:0x{address:x}")
                                     }
-                                    _ => format!("trace_point_{index}"),
+                                    TracePattern::Wildcard(name) => name.clone(),
                                 };
                                 let pc_address = match pattern {
                                     TracePattern::Address(addr) => *addr,
@@ -594,16 +596,6 @@ impl<'a> AstCompiler<'a> {
                     addresses
                 };
 
-                let total_addresses: usize = module_addresses.len();
-                debug!(
-                    "Resolved function '{}' to {} address(es) across {} modules",
-                    func_name,
-                    total_addresses,
-                    module_addresses.len()
-                );
-
-                let mut successful_addresses = 0;
-                let mut failed_addresses = 0;
                 let iterator = selected_addresses(
                     &module_addresses,
                     self.compile_options.selected_index,
@@ -614,84 +606,123 @@ impl<'a> AstCompiler<'a> {
                         ))
                     },
                 )?;
-                for (global_idx, module_address) in iterator {
-                    // Convert DWARF function address (vaddr) to ELF file offset for uprobe attach
-                    let file_off = self.process_analyzer.as_ref().and_then(|an| {
-                        an.vaddr_to_file_offset(&module_address.module_path, module_address.address)
-                    });
-
-                    let target_info = ResolvedTarget {
-                        function_name: Some(func_name.clone()),
-                        function_address: module_address.address,
-                        binary_path: ghostscope_process::module_probe::module_path_str(
-                            &module_address.module_path,
-                        )
-                        .map_err(|error| CompileError::Other(error.to_string()))?
-                        .to_owned(),
-                        uprobe_offset: file_off,
-                        pattern: pattern.clone(),
-                    };
-
-                    match self.generate_ebpf_for_target(
-                        &target_info,
-                        statements,
-                        pid,
-                        Some(global_idx),
-                    ) {
-                        Ok(uprobe_config) => {
-                            self.uprobe_configs.push(uprobe_config);
-                            successful_addresses += 1;
-                            info!(
-                                "✓ Successfully generated eBPF for function '{}' at 0x{:x}",
-                                func_name, module_address.address
-                            );
-                        }
-                        Err(e) => {
-                            failed_addresses += 1;
-                            error!(
-                                "❌ Failed to generate eBPF for function '{}' at 0x{:x}: {}",
-                                func_name, module_address.address, e
-                            );
-
-                            // Record this failed target
-                            self.failed_targets.push(FailedTarget {
-                                target_name: target_name.clone(),
-                                pc_address: module_address.address,
-                                error_message: e.user_message().into_owned(),
-                            });
-
-                            // Continue processing other addresses
-                        }
-                    }
-                }
-
-                // Log summary for this trace point
-                if successful_addresses > 0 && failed_addresses == 0 {
-                    info!(
-                        "All {} addresses for function '{}' processed successfully",
-                        successful_addresses, func_name
-                    );
-                    Ok(())
-                } else if successful_addresses > 0 && failed_addresses > 0 {
-                    warn!(
-                        "Partial success for function '{}': {} successful, {} failed addresses",
-                        func_name, successful_addresses, failed_addresses
-                    );
-                    Ok(())
-                } else {
-                    // All addresses failed to process — record failures already captured above
-                    // Defer final error shaping to the caller based on aggregated results
-                    error!(
-                        "All {} addresses for function '{}' failed to process",
-                        failed_addresses, func_name
-                    );
-                    Ok(())
-                }
+                self.compile_function_addresses(
+                    pattern,
+                    statements,
+                    pid,
+                    iterator.map(|(index, address)| (func_name.as_str(), index, address)),
+                )
             }
-            _ => {
-                unimplemented!();
+            TracePattern::Wildcard(wildcard) => {
+                if self.compile_options.selected_index.is_some() {
+                    return Err(CompileError::Other(format!(
+                        "Wildcard target '{wildcard}' does not support an address index. Use a narrower prefix or an exact function name."
+                    )));
+                }
+                let analyzer = self.process_analyzer.ok_or_else(|| {
+                    CompileError::Other("No process analyzer available to resolve wildcard".into())
+                })?;
+                let (module, name) = wildcard
+                    .split_once(':')
+                    .map_or((None, wildcard.as_str()), |(module, name)| {
+                        (Some(module), name)
+                    });
+                let prefix = name
+                    .strip_suffix('*')
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        CompileError::Other(format!("Invalid function wildcard '{wildcard}'"))
+                    })?;
+                let target = self.configured_target_path();
+                let scope = match module {
+                    Some(spec) => Some(analyzer.resolve_module_spec(spec, target)),
+                    None => target.map(|path| analyzer.resolve_target_module_path(path)),
+                }
+                .transpose()
+                .map_err(|e| CompileError::Other(e.to_string()))?;
+
+                // Resolve one past the limit before generating any programs. Never
+                // silently trace just the first 64 addresses of a broad prefix.
+                let matches = analyzer
+                    .lookup_function_addresses_by_prefix(
+                        prefix,
+                        scope.as_deref(),
+                        MAX_WILDCARD_TARGETS + 1,
+                    )
+                    .map_err(|e| {
+                        CompileError::Other(format!("Cannot resolve wildcard '{wildcard}': {e}"))
+                    })?;
+                if matches.is_empty() {
+                    let location = scope
+                        .map(|path| format!(" in module '{}'", path.display()))
+                        .unwrap_or_default();
+                    return Err(CompileError::Other(format!(
+                        "No addresses resolved for wildcard '{wildcard}'{location}"
+                    )));
+                }
+                if matches.len() > MAX_WILDCARD_TARGETS {
+                    return Err(CompileError::Other(format!(
+                        "Wildcard '{wildcard}' resolved to more than {MAX_WILDCARD_TARGETS} concrete addresses. Use a narrower prefix or an exact function name."
+                    )));
+                }
+                self.compile_function_addresses(
+                    pattern,
+                    statements,
+                    pid,
+                    matches.iter().map(|m| {
+                        (
+                            m.function_name.as_str(),
+                            m.function_address_index,
+                            &m.module_address,
+                        )
+                    }),
+                )
             }
         }
+    }
+
+    fn compile_function_addresses<'b>(
+        &mut self,
+        pattern: &TracePattern,
+        statements: &[Statement],
+        pid: Option<u32>,
+        addresses: impl Iterator<Item = (&'b str, NonZeroUsize, &'b ghostscope_dwarf::ModuleAddress)>,
+    ) -> Result<(), CompileError> {
+        for (name, index, address) in addresses {
+            let target = ResolvedTarget {
+                function_name: Some(name.to_owned()),
+                function_address: address.address,
+                binary_path: ghostscope_process::module_probe::module_path_str(
+                    &address.module_path,
+                )
+                .map_err(|error| CompileError::Other(error.to_string()))?
+                .to_owned(),
+                uprobe_offset: self.process_analyzer.and_then(|analyzer| {
+                    analyzer.vaddr_to_file_offset(&address.module_path, address.address)
+                }),
+                pattern: pattern.clone(),
+            };
+            match self.generate_ebpf_for_target(&target, statements, pid, Some(index)) {
+                Ok(config) => self.uprobe_configs.push(config),
+                Err(error) => {
+                    let target_name = match pattern {
+                        TracePattern::FunctionInModule { module, .. } => format!("{module}:{name}"),
+                        TracePattern::Wildcard(_) => format!("{}:{name}", target.binary_path),
+                        _ => name.to_owned(),
+                    };
+                    error!(
+                        "Failed to generate eBPF for '{target_name}' at {:#x}: {error}",
+                        address.address
+                    );
+                    self.failed_targets.push(FailedTarget {
+                        target_name,
+                        pc_address: address.address,
+                        error_message: error.user_message().into_owned(),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Generate eBPF bytecode for resolved target

@@ -1026,6 +1026,65 @@ impl DwarfAnalyzer {
         results
     }
 
+    /// Expand a literal prefix in a resolved module or across all loaded modules.
+    /// Count each (module, address) once, keeping the lexicographically first alias.
+    pub fn lookup_function_addresses_by_prefix(
+        &self,
+        prefix: &str,
+        module_scope: Option<&Path>,
+        max_results: usize,
+    ) -> Result<Vec<FunctionAddressMatch>> {
+        use std::collections::{BTreeMap, HashSet};
+        use std::num::NonZeroUsize;
+
+        if prefix.is_empty() || max_results == 0 {
+            return Ok(Vec::new());
+        }
+
+        // Preserve module order for TUI address indices, but only query
+        // objects with evidence for this particular name.
+        let mut candidates = BTreeMap::new();
+        for path in self.sorted_module_paths() {
+            if module_scope.is_some_and(|scope| path != scope) {
+                continue;
+            }
+            let module = &self.modules[path];
+            for (name, keys) in module.function_names_with_prefix(prefix)? {
+                candidates
+                    .entry(name)
+                    .or_insert_with(Vec::new)
+                    .push((module, keys));
+            }
+        }
+        let mut results = Vec::new();
+        let mut seen = HashSet::new();
+        for (function_name, modules) in candidates {
+            let addresses = modules.into_iter().flat_map(|(module, keys)| {
+                let mut pcs = keys
+                    .iter()
+                    .flat_map(|key| module.indexed_function_addresses(key))
+                    .collect::<Vec<_>>();
+                pcs.sort_unstable();
+                pcs.dedup();
+                pcs.into_iter().map(move |pc| (module.module_path(), pc))
+            });
+            // Count even addresses skipped as aliases of an earlier name.
+            for (index, (path, address)) in addresses.enumerate() {
+                if seen.insert((path, address)) {
+                    results.push(FunctionAddressMatch {
+                        function_name: function_name.clone(),
+                        module_address: ModuleAddress::new(path.clone(), address),
+                        function_address_index: NonZeroUsize::MIN.saturating_add(index),
+                    });
+                    if results.len() == max_results {
+                        return Ok(results);
+                    }
+                }
+            }
+        }
+        Ok(results)
+    }
+
     pub fn cpp_signature_hint(&self, name: &str, module: Option<&std::path::Path>) -> String {
         let Some(sig) = crate::CppSignature::parse(name) else {
             return String::new();

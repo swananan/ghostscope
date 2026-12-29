@@ -38,6 +38,22 @@ mod tests {
     }
 
     #[test]
+    fn wildcard_editor_rejects_indices_and_preserves_module_scope() {
+        for target in ["get_*", "libfoo.so:get_*"] {
+            let mut state = CommandPanelState::default();
+            let actions = ScriptEditor::enter_script_mode(&mut state, &format!("trace {target} 2"));
+            assert!(matches!(actions.as_slice(),
+                [Action::AddResponseWithStyle { content, response_type: ResponseType::Error, .. }]
+                    if content.contains("does not support an address index")));
+            assert!(state.script_cache.is_none());
+            ScriptEditor::enter_script_mode(&mut state, &format!("trace {target}"));
+            let cache = state.script_cache.as_ref().unwrap();
+            assert_eq!(cache.target, target);
+            assert_eq!(cache.selected_index, None);
+        }
+    }
+
+    #[test]
     fn module_function_editor_preserves_quotes_and_index() {
         let mut state = CommandPanelState::default();
         let target = r#"libfoo.so:"ns::Foo::bar(int, double) const""#;
@@ -89,9 +105,17 @@ impl ScriptEditor {
             Some(index)
         };
 
+        if base_target.ends_with('*') && index_opt.is_some() {
+            return vec![Action::AddResponseWithStyle {
+                content: format!("Wildcard target '{base_target}' does not support an address index. Use a narrower prefix or an exact function name."),
+                styled_lines: None,
+                response_type: ResponseType::Error,
+            }];
+        }
+
         if base_target.is_empty() {
             let plain =
-                "Usage: trace <function_name|module:function|file:line|0xADDR|module:0xADDR> [index]".to_string();
+                "Usage: trace <function_name|prefix*|module:function|module:prefix*|file:line|0xADDR|module:0xADDR> [index]".to_string();
             let styled = vec![
                 crate::components::command_panel::style_builder::StyledLineBuilder::new()
                     .styled(
