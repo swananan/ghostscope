@@ -52,6 +52,19 @@ fn inline_function_name_for_display(
         .or_else(|| fallback_name.map(str::to_owned))
 }
 
+fn cpp_signature_matches(name: &str, query: Option<&crate::CppSignature>, full: &str) -> bool {
+    match query {
+        Some(sig) => crate::CppSignature::demangled(full).is_some_and(|other| sig.matches(&other)),
+        None => full == name || crate::core::symbol_names::plain_leaf(full) == name,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FunctionPrefixKeys {
+    pub(crate) matched: BTreeSet<String>,
+    pub(crate) replay_only: BTreeSet<String>,
+}
+
 impl LoadedObjfile {
     fn ensure_exact_function_units(&self, name: &str) -> Result<()> {
         let kind = GdbSymbolKind::Function;
@@ -115,20 +128,14 @@ impl LoadedObjfile {
             addresses.extend(self.compute_addresses_for_entry(entry));
         }
 
-        if addresses.is_empty() {
-            if let Some(symbol_starts) = self.text_symbol_starts_by_name.get(name) {
-                tracing::debug!(
-                    "LoadedObjfile: function '{}' has no concrete DWARF ranges; falling back to {} text symbol address(es)",
-                    name,
-                    symbol_starts.len()
-                );
-                addresses.extend(
-                    symbol_starts
-                        .iter()
-                        .map(|&start| self.elf_probe_address(start)),
-                );
-            }
+        // A module can link units built with and without debug info. Merge
+        // by probe PC so a prologue-adjusted DWARF entry and its ELF symbol
+        // count once, while same-named locals in other units survive.
+        if let Some(starts) = self.text_symbol_starts_by_name.get(name) {
+            addresses.extend(starts.iter().map(|&start| self.elf_probe_address(start)));
         }
+        addresses.sort_unstable();
+        addresses.dedup();
 
         tracing::debug!(
             "LoadedObjfile: function '{}' resolved to {} addresses: {:?}",
@@ -136,8 +143,6 @@ impl LoadedObjfile {
             addresses.len(),
             addresses
         );
-        addresses.sort_unstable();
-        addresses.dedup();
         addresses
     }
 
@@ -167,7 +172,7 @@ impl LoadedObjfile {
     pub(crate) fn function_names_with_prefix(
         &self,
         prefix: &str,
-    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    ) -> Result<BTreeMap<String, FunctionPrefixKeys>> {
         use crate::core::{demangle::demangle_by_lang, symbol_names::plain_leaf};
         let might_demangle = |name: &str| name.starts_with("_Z") && name.contains(prefix);
         let kind = GdbSymbolKind::Function;
@@ -208,26 +213,49 @@ impl LoadedObjfile {
             .lightweight_index
             .read()
             .expect("lightweight index lock poisoned");
-        let mut matches = BTreeMap::<String, BTreeSet<String>>::new();
+        let mut matches = BTreeMap::<String, FunctionPrefixKeys>::new();
         for name in index
             .function_name_keys()
             .chain(self.text_symbol_starts_by_name.keys())
         {
-            let display = if name.starts_with(prefix) {
-                name.clone()
-            } else if might_demangle(name) {
-                // A qualified C++ match is backed by its own linkage name,
-                // so unrelated overloads with the same leaf cannot leak in.
-                let Some(full) =
-                    demangle_by_lang(None, name).filter(|full| full.starts_with(prefix))
-                else {
-                    continue;
-                };
-                full
-            } else {
+            if name.starts_with(prefix) {
+                // DW_AT_name can itself contain parentheses, e.g. operator().
+                // Keep the literal key independent of demangled signatures.
+                matches
+                    .entry(name.clone())
+                    .or_default()
+                    .matched
+                    .insert(name.clone());
+                continue;
+            }
+            if !might_demangle(name) {
+                continue;
+            }
+            let Some(full) = demangle_by_lang(None, name) else {
                 continue;
             };
-            matches.entry(display).or_default().insert(name.clone());
+            // Replaying "ping(int)" also finds "ns::ping(int)". Collect
+            // those linkage keys during this scan, without adding probes
+            // or rescanning every module for each unqualified signature.
+            let leaf = plain_leaf(&full);
+            if leaf != full
+                && leaf.starts_with(prefix)
+                && leaf.contains('(')
+                && cpp_signature_matches(leaf, crate::CppSignature::parse(leaf).as_ref(), &full)
+            {
+                matches
+                    .entry(leaf.to_owned())
+                    .or_default()
+                    .replay_only
+                    .insert(name.clone());
+            }
+            if full.starts_with(prefix) {
+                matches
+                    .entry(full)
+                    .or_default()
+                    .matched
+                    .insert(name.clone());
+            }
         }
         Ok(matches)
     }
@@ -1343,18 +1371,15 @@ impl LoadedObjfile {
     /// signature. Verify each candidate against its own linkage/origin.
     pub(crate) fn cpp_overloads(&self, query: &crate::CppSignature) -> Vec<(String, Vec<u64>)> {
         let leaf = query.leaf();
-        self.cpp_signature_candidates(
-            leaf,
-            |full| crate::CppSignature::demangled(full).is_some_and(|sig| sig.leaf() == leaf),
-            |full| crate::CppSignature::demangled(full).is_some_and(|sig| query.matches(&sig)),
-        )
+        self.cpp_signature_candidates(leaf, |full| {
+            crate::CppSignature::demangled(full).is_some_and(|sig| sig.leaf() == leaf)
+        })
     }
 
     fn cpp_signature_candidates(
         &self,
         leaf: &str,
         include: impl Fn(&str) -> bool,
-        matches_query: impl Fn(&str) -> bool,
     ) -> Vec<(String, Vec<u64>)> {
         let mut indices = self.matching_function_candidate_indices(leaf);
         let entries = {
@@ -1393,19 +1418,24 @@ impl LoadedObjfile {
                 }
             }
         }
-        // Stripped modules can still supply an exact exported Itanium symbol.
-        if !out.iter().any(|(name, _)| matches_query(name)) {
-            for (symbol, addresses) in &self.text_symbol_starts_by_name {
-                if !symbol.starts_with("_Z")
-                    || (!leaf.starts_with("operator") && !symbol.contains(leaf))
-                {
-                    continue;
-                }
-                if let Some(full) = crate::core::demangle::demangle_by_lang(None, symbol) {
-                    if include(&full) {
-                        out.push((full, addresses.to_vec()))
-                    }
-                }
+        // A matching DWARF signature does not rule out another definition
+        // in an ELF-only unit. Use the same probe PCs as prefix expansion.
+        // Operators and complex declarators need not occur literally in
+        // the mangled name. Only prefilter on a simple identifier.
+        let literal_leaf = !leaf.starts_with("operator")
+            && leaf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        for (symbol, starts) in &self.text_symbol_starts_by_name {
+            if !symbol.starts_with("_Z") || (literal_leaf && !symbol.contains(leaf)) {
+                continue;
+            }
+            if let Some(full) =
+                crate::core::demangle::demangle_by_lang(None, symbol).filter(|name| include(name))
+            {
+                let addresses = starts
+                    .iter()
+                    .map(|&start| self.elf_probe_address(start))
+                    .collect();
+                out.push((full, addresses));
             }
         }
         out
@@ -1420,17 +1450,18 @@ impl LoadedObjfile {
                 || crate::core::symbol_names::plain_leaf(path.trim()),
                 |sig| sig.leaf(),
             );
-            let matches = |full: &str| match &query {
-                Some(sig) => {
-                    crate::CppSignature::demangled(full).is_some_and(|other| sig.matches(&other))
-                }
-                None => full == name || crate::core::symbol_names::plain_leaf(full) == name,
-            };
+            let matches = |full: &str| cpp_signature_matches(name, query.as_ref(), full);
             let mut addresses = self
-                .cpp_signature_candidates(leaf, matches, matches)
+                .cpp_signature_candidates(leaf, matches)
                 .into_iter()
                 .flat_map(|(_, addresses)| addresses)
                 .collect::<Vec<_>>();
+            // Parentheses may be part of a literal DWARF name rather than
+            // a parameter list (operator() or a function-pointer template).
+            // Retry only the exact key, never an unrelated overload.
+            if addresses.is_empty() {
+                return self.lookup_function_addresses(name);
+            }
             addresses.sort_unstable();
             addresses.dedup();
             return addresses;

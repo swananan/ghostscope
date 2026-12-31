@@ -994,6 +994,14 @@ impl DwarfAnalyzer {
         }
     }
 
+    // Saved function indices use the full path's text order. Path::cmp
+    // compares components and reverses e.g. "lib.so" and "lib/plugin.so".
+    fn cmp_function_module_paths(left: &Path, right: &Path) -> std::cmp::Ordering {
+        left.to_string_lossy()
+            .cmp(&right.to_string_lossy())
+            .then_with(|| left.as_os_str().cmp(right.as_os_str()))
+    }
+
     /// Lookup function addresses across all modules
     /// Returns: Vec<ModuleAddress> - one for each address where the function is found
     pub fn lookup_function_addresses(&self, name: &str) -> Vec<ModuleAddress> {
@@ -1014,14 +1022,9 @@ impl DwarfAnalyzer {
             }
         }
 
-        // Deterministic ordering: module path asc, then address asc
         results.sort_by(|a, b| {
-            let pa = a.module_path.to_string_lossy();
-            let pb = b.module_path.to_string_lossy();
-            match pa.cmp(&pb) {
-                std::cmp::Ordering::Equal => a.address.cmp(&b.address),
-                other => other,
-            }
+            Self::cmp_function_module_paths(&a.module_path, &b.module_path)
+                .then_with(|| a.address.cmp(&b.address))
         });
         results
     }
@@ -1043,12 +1046,14 @@ impl DwarfAnalyzer {
 
         // Preserve module order for TUI address indices, but only query
         // objects with evidence for this particular name.
+        let mut modules = self
+            .modules
+            .values()
+            .filter(|module| module_scope.is_none_or(|scope| module.module_path() == scope))
+            .collect::<Vec<_>>();
+        modules.sort_by(|a, b| Self::cmp_function_module_paths(a.module_path(), b.module_path()));
         let mut candidates = BTreeMap::new();
-        for path in self.sorted_module_paths() {
-            if module_scope.is_some_and(|scope| path != scope) {
-                continue;
-            }
-            let module = &self.modules[path];
+        for module in modules {
             for (name, keys) in module.function_names_with_prefix(prefix)? {
                 candidates
                     .entry(name)
@@ -1059,18 +1064,30 @@ impl DwarfAnalyzer {
         let mut results = Vec::new();
         let mut seen = HashSet::new();
         for (function_name, modules) in candidates {
+            // A qualified signature can contribute to the index of an
+            // unqualified one without matching the prefix itself.
+            if modules.iter().all(|(_, keys)| keys.matched.is_empty()) {
+                continue;
+            }
             let addresses = modules.into_iter().flat_map(|(module, keys)| {
-                let mut pcs = keys
-                    .iter()
-                    .flat_map(|key| module.indexed_function_addresses(key))
-                    .collect::<Vec<_>>();
-                pcs.sort_unstable();
-                pcs.dedup();
-                pcs.into_iter().map(move |pc| (module.module_path(), pc))
+                let mut pcs = BTreeMap::new();
+                for key in keys.matched {
+                    for pc in module.indexed_function_addresses(&key) {
+                        pcs.insert(pc, true);
+                    }
+                }
+                for key in keys.replay_only {
+                    for pc in module.indexed_function_addresses(&key) {
+                        pcs.entry(pc).or_insert(false);
+                    }
+                }
+                pcs.into_iter()
+                    .map(move |(pc, matched)| (module.module_path(), pc, matched))
             });
-            // Count even addresses skipped as aliases of an earlier name.
-            for (index, (path, address)) in addresses.enumerate() {
-                if seen.insert((path, address)) {
+            // Count replay-only addresses and previously selected aliases
+            // before filtering so that saved indices match exact lookup.
+            for (index, (path, address, matched)) in addresses.enumerate() {
+                if matched && seen.insert((path, address)) {
                     results.push(FunctionAddressMatch {
                         function_name: function_name.clone(),
                         module_address: ModuleAddress::new(path.clone(), address),
